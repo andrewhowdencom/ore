@@ -3,13 +3,13 @@ module github.com/andrewhowdencom/ore/x/provider/vercel
 go 1.26.2
 
 require (
-	github.com/andrewhowdencom/ore v1.4.1
-	github.com/andrewhowdencom/ore/x/wire/openai/chatcompletions v0.1.1
+	github.com/andrewhowdencom/ore v1.4.3
+	github.com/andrewhowdencom/ore/x/wire/openai/chatcompletions v0.1.2
 	github.com/stretchr/testify v1.11.1
 )
 
 require (
-	github.com/andrewhowdencom/ore/x/provider/retry v0.0.3 // indirect
+	github.com/andrewhowdencom/ore/x/provider/retry v0.0.4 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.1 // indirect
