@@ -54,6 +54,7 @@ building agents, not a specific agent implementation).
 | `agent` | Multi-conduit orchestration container and application scaffold | [pkg.go.dev](https://pkg.go.dev/github.com/andrewhowdencom/ore@latest/agent) |
 
 Extensions (provider adapters, conduits, and tool implementations) live under `x/`.
+For token accounting across providers, see [Provider token usage](docs/reference/usage.md).
 
 To use a ChatGPT Plus or Pro subscription through the experimental Codex
 service surface, see [Use a ChatGPT subscription with an ore agent](docs/how-to/use-chatgpt-subscription.md).

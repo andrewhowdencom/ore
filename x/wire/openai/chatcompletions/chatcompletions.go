@@ -804,26 +804,14 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 	// in translateFinishReason prevents the intermediate nulls from
 	// clobbering a previously-buffered reason.
 	var pendingStopReason artifact.StopReasonKind
+	var pendingUsage artifact.Usage
 
 	for stream.Next() {
 		chunk := stream.Current()
+		if chunk.JSON.Usage.Valid() {
+			mergeUsage(&pendingUsage, chunk.Usage)
+		}
 		if len(chunk.Choices) == 0 {
-			if chunk.Usage.TotalTokens > 0 {
-				cacheRead, cacheWrite := readCacheUsage(chunk.Usage)
-				usage := artifact.Usage{
-					PromptTokens:     int(chunk.Usage.PromptTokens),
-					CompletionTokens: int(chunk.Usage.CompletionTokens),
-					TotalTokens:      int(chunk.Usage.TotalTokens),
-					CacheReadTokens:  cacheRead,
-					CacheWriteTokens: cacheWrite,
-				}
-				recordUsage(span, usage)
-				select {
-				case ch <- usage:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-			}
 			continue
 		}
 
@@ -911,17 +899,19 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 		return fmt.Errorf("streaming chat completion: %w", wrapForRetry(err))
 	}
 
-	// Emit the buffered StopReason, if any. This is unconditional
-	// across the success path: a successful stream that did not
-	// report a finish_reason (rare, but possible on some
-	// OpenAI-compatible hosts) leaves the buffer empty and we
-	// skip the send. The StopReason is emitted before the final
-	// Usage; the only artifact after it on the channel would be
-	// the Usage, which has already been sent inline by the loop
-	// above when chunk.Choices is empty.
+	// The final stop reason precedes the final usage snapshot, if any.
 	if pendingStopReason != "" {
 		select {
 		case ch <- artifact.StopReason{Reason: pendingStopReason}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	if pendingUsage != (artifact.Usage{}) {
+		recordUsage(span, pendingUsage)
+		select {
+		case ch <- pendingUsage:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -934,17 +924,23 @@ func recordUsage(span trace.Span, usage artifact.Usage) {
 	if span == nil {
 		return
 	}
-	attrs := []attribute.KeyValue{
-		attribute.Int("gen_ai.usage.input_tokens", usage.PromptTokens),
-		attribute.Int("gen_ai.usage.output_tokens", usage.CompletionTokens),
-		attribute.Int("gen_ai.usage.total_tokens", usage.TotalTokens),
-		attribute.Int("gen_ai.usage.cache_read.input_tokens", usage.CacheReadTokens),
-		attribute.Int("gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteTokens),
+	for _, field := range []struct {
+		key    string
+		tokens *int
+	}{
+		{"gen_ai.usage.input_tokens", usage.InputTokens},
+		{"gen_ai.usage.output_tokens", usage.OutputTokens},
+		{"gen_ai.usage.cache_read.input_tokens", usage.CacheReadInputTokens},
+		{"gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteInputTokens},
+		{"gen_ai.usage.reasoning.output_tokens", usage.ReasoningOutputTokens},
+	} {
+		if field.tokens != nil {
+			span.SetAttributes(attribute.Int(field.key, *field.tokens))
+		}
 	}
-	if usage.ThinkingTokens != nil {
-		attrs = append(attrs, attribute.Int("gen_ai.usage.reasoning.output_tokens", *usage.ThinkingTokens))
+	if total, ok := usage.TotalTokens(); ok {
+		span.SetAttributes(attribute.Int("gen_ai.usage.total_tokens", total))
 	}
-	span.SetAttributes(attrs...)
 }
 
 // translateFinishReason normalizes an OpenAI finish_reason value into
@@ -1008,48 +1004,32 @@ func (p *Provider) serializeTools(tools []tool.Tool) []openai.ChatCompletionTool
 // mutation helpers below reference a single source of truth.
 var cacheControlEphemeral = map[string]any{"type": "ephemeral"}
 
-// readCacheUsage extracts the cache read and write token counts from a
-// streaming usage chunk. The function prefers Anthropic-style fields
-// (cache_read_input_tokens / cache_creation_input_tokens, surfaced by
-// OpenRouter and Anthropic-via-OpenRouter) when they are present, and
-// falls back to the OpenAI-native field
-// (usage.prompt_tokens_details.cached_tokens) otherwise. Hosts that report
-// neither leave both return values at zero, which the artifact's
-// `omitempty` JSON tag will hide from the wire.
-//
-// The function is tolerant of malformed or non-numeric values: a parse
-// failure on either Anthropic-style field is treated as zero rather than
-// an error, because a single bad number in a usage chunk should not
-// abort an in-flight stream.
-//
-// Note on presence detection: the openai-go v1.12 apijson decoder marks
-// unmodeled extra fields with status `invalid` whenever the typed
-// respjson.Field cannot consume the JSON value's runtime type (an
-// integer for cache_read_input_tokens, in our case). The raw JSON is
-// still preserved on the field; we therefore use `Raw() != ""` as the
-// presence test rather than `Valid()`.
-func readCacheUsage(usage openai.CompletionUsage) (cacheRead, cacheWrite int) {
-	// Anthropic-via-OpenRouter and raw Anthropic on OpenRouter surface
-	// cache metrics at the top of the usage object. The SDK does not
-	// model these, so they arrive in the JSON extra-fields bucket.
-	if field, ok := usage.JSON.ExtraFields["cache_read_input_tokens"]; ok && field.Raw() != "" && field.Raw() != "null" {
-		var n int64
-		if err := json.Unmarshal([]byte(field.Raw()), &n); err == nil {
-			cacheRead = int(n)
-		}
-		if field, ok := usage.JSON.ExtraFields["cache_creation_input_tokens"]; ok && field.Raw() != "" && field.Raw() != "null" {
-			var n int64
-			if err := json.Unmarshal([]byte(field.Raw()), &n); err == nil {
-				cacheWrite = int(n)
+// Chat Completions prompt_tokens is inclusive. OpenRouter and compatible
+// hosts can also send cache counters as top-level usage extensions; prefer
+// those per counter, without changing the meaning of prompt_tokens.
+func mergeUsage(pending *artifact.Usage, usage openai.CompletionUsage) {
+	prompt, completion := usage.PromptTokensDetails, usage.CompletionTokensDetails
+	for _, field := range []struct {
+		dest       **int
+		candidates []string
+	}{
+		{&pending.InputTokens, []string{usage.JSON.PromptTokens.Raw()}},
+		{&pending.OutputTokens, []string{usage.JSON.CompletionTokens.Raw()}},
+		{&pending.CacheReadInputTokens, []string{usage.JSON.ExtraFields["cache_read_input_tokens"].Raw(), prompt.JSON.CachedTokens.Raw()}},
+		{&pending.CacheWriteInputTokens, []string{usage.JSON.ExtraFields["cache_creation_input_tokens"].Raw(), prompt.JSON.ExtraFields["cache_write_tokens"].Raw()}},
+		{&pending.ReasoningOutputTokens, []string{completion.JSON.ReasoningTokens.Raw()}},
+	} {
+		for _, raw := range field.candidates {
+			if raw == "" {
+				continue
+			}
+			var count *int
+			if err := json.Unmarshal([]byte(raw), &count); err == nil && count != nil && *count >= 0 {
+				*field.dest = count
+				break
 			}
 		}
-		return cacheRead, cacheWrite
 	}
-	// OpenAI native reports cache hits inside prompt_tokens_details.
-	// Prefer the explicit int64 field on the typed struct over the
-	// JSON fallback.
-	cacheRead = int(usage.PromptTokensDetails.CachedTokens)
-	return cacheRead, 0
 }
 
 // reasoningDetailsToArtifacts walks a `delta.reasoning_details[]` JSON

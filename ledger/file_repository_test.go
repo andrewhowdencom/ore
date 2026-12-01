@@ -51,6 +51,23 @@ func TestFileRepository_SaveTurnAndHydrate(t *testing.T) {
 	assert.Equal(t, "hello", turns["turn-1"].Artifacts[0].(artifact.Text).Content)
 }
 
+func TestFileRepository_UsageRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	r, err := NewFileRepository(dir)
+	require.NoError(t, err)
+	usage := []artifact.Artifact{
+		artifact.Usage{InputTokens: new(10), OutputTokens: new(2)},
+		artifact.Usage{InputTokens: new(10), CacheReadInputTokens: new(0), CacheWriteInputTokens: new(3)},
+	}
+	require.NoError(t, r.SaveTurn(t.Context(), "thread-1", &Turn{ID: "a1", Role: RoleAssistant, Artifacts: usage}))
+	reopened, err := NewFileRepository(dir)
+	require.NoError(t, err)
+	turns, _, err := reopened.HydrateThread(t.Context(), "thread-1")
+	require.NoError(t, err)
+	require.Contains(t, turns, "a1")
+	assert.Equal(t, usage, turns["a1"].Artifacts)
+}
+
 func TestFileRepository_FullRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	r, err := NewFileRepository(dir)

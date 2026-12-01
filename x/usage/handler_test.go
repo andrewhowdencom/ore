@@ -2,289 +2,96 @@ package usage
 
 import (
 	"context"
-	"sync"
+	"errors"
 	"testing"
 
 	"github.com/andrewhowdencom/ore/artifact"
+	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/loop"
-	"github.com/stretchr/testify/assert"
+	"github.com/andrewhowdencom/ore/models"
+	"github.com/andrewhowdencom/ore/provider"
 	"github.com/stretchr/testify/require"
 )
 
-// mockEmitter captures emitted OutputEvents for test inspection.
-type mockEmitter struct {
-	events []loop.OutputEvent
-}
-
-func (m *mockEmitter) Emit(ctx context.Context, event loop.OutputEvent) {
-	m.events = append(m.events, event)
-}
-
-func TestHandler_IgnoresNonUsageArtifacts(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	artifacts := []artifact.Artifact{
-		artifact.Text{Content: "hello"},
-		artifact.TextDelta{Content: "world"},
-		artifact.ToolCall{ID: "call_1", Name: "test"},
-	}
-
-	for _, art := range artifacts {
-		err := h.Handle(context.Background(), art, &e)
-		require.NoError(t, err)
-	}
-
-	assert.Empty(t, e.events)
-}
-
-func TestHandler_AggregatesUsageAndEmitsProperties(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	err := h.Handle(context.Background(), artifact.Usage{
-		PromptTokens:     100,
-		CompletionTokens: 50,
-		TotalTokens:      150,
-	}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 1)
-	pe, ok := e.events[0].(loop.PropertiesEvent)
-	require.True(t, ok)
-	assertOpsContain(t, pe.Operations, "sent", "100")
-	assertOpsContain(t, pe.Operations, "received", "50")
-	assertOpsContain(t, pe.Operations, "total", "150")
-}
-
-func TestHandler_TracksLastTurnValuesAndAccumulatesTotal(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	usages := []artifact.Usage{
-		{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, ThinkingTokens: ptr(0)},
-		{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30, ThinkingTokens: ptr(0)},
-		{PromptTokens: 30, CompletionTokens: 15, TotalTokens: 45, ThinkingTokens: ptr(0)},
-	}
-
-	for _, u := range usages {
-		err := h.Handle(context.Background(), u, &e)
-		require.NoError(t, err)
-	}
-
-	require.Len(t, e.events, 3)
-
-	expected := []map[string]string{
-		{"sent": "10", "received": "5", "thinking": "0", "total": "15"},
-		{"sent": "20", "received": "10", "thinking": "0", "total": "45"},
-		{"sent": "30", "received": "15", "thinking": "0", "total": "90"},
-	}
-
-	for i, exp := range expected {
-		pe, ok := e.events[i].(loop.PropertiesEvent)
-		require.True(t, ok)
-		got := opsToMap(pe.Operations)
-		assert.Equal(t, exp, got)
-	}
-}
-
-func TestHandler_ZeroUsage(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	err := h.Handle(context.Background(), artifact.Usage{}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 1)
-	pe, ok := e.events[0].(loop.PropertiesEvent)
-	require.True(t, ok)
-	assertOpsContain(t, pe.Operations, "sent", "0")
-	assertOpsContain(t, pe.Operations, "received", "0")
-	assertOpsContain(t, pe.Operations, "total", "0")
-}
-
-func TestHandler_ConcurrentUpdates(t *testing.T) {
-	h := New()
-
-	var wg sync.WaitGroup
-	for i := 0; i < 100; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_ = h.Handle(context.Background(), artifact.Usage{
-				PromptTokens:     1,
-				CompletionTokens: 1,
-				TotalTokens:      2,
-			}, &mockEmitter{})
-		}()
-	}
-	wg.Wait()
-
-	// Verify total accumulated correctly and overwrite semantics work
-	// by doing a final handle with known values.
-	e := &mockEmitter{}
-	err := h.Handle(context.Background(), artifact.Usage{
-		PromptTokens:     10,
-		CompletionTokens: 5,
-		TotalTokens:      15,
-	}, e)
-	require.NoError(t, err)
-	require.Len(t, e.events, 1)
-
-	props := e.events[0].(loop.PropertiesEvent)
-	got := opsToMap(props.Operations)
-	assert.Equal(t, "10", got["sent"])
-	assert.Equal(t, "5", got["received"])
-	// total accumulates: 100 * 2 + 15 = 215.
-	assert.Equal(t, "215", got["total"])
-}
-
-// TestHandler_EmitsThinkingTokensPerTurn asserts that ThinkingTokens follows
-// per-turn (overwrite) semantics: each emitted PropertiesEvent carries the
-// latest value, not a running sum. This mirrors the documented contract for
-// "sent" and "received" and is the contract the TUI's Ψ indicator depends on.
-func TestHandler_EmitsThinkingTokensPerTurn(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	usages := []artifact.Usage{
-		{ThinkingTokens: ptr(10)},
-		{ThinkingTokens: ptr(20)},
-		{ThinkingTokens: ptr(30)},
-	}
-
-	for _, u := range usages {
-		err := h.Handle(context.Background(), u, &e)
-		require.NoError(t, err)
-	}
-
-	require.Len(t, e.events, 3)
-
-	for i, want := range []string{"10", "20", "30"} {
-		pe, ok := e.events[i].(loop.PropertiesEvent)
-		require.True(t, ok)
-		assertOpsContain(t, pe.Operations, "thinking", want,
-			"turn %d: thinking should be overwritten with the latest value", i)
-	}
-}
-
-// TestHandler_EmitsZeroThinking asserts that an explicitly-zero ThinkingTokens
-// count (a non-nil pointer to 0) is emitted as the string "0" (not omitted,
-// not "?"). The TUI's "show when zero" requirement depends on the key being
-// present even when there was no extended-thinking activity this turn. The
-// nil-pointer case is covered separately by TestHandler_EmitsUnknownWhenNil.
-func TestHandler_EmitsZeroThinking(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	err := h.Handle(context.Background(), artifact.Usage{ThinkingTokens: ptr(0)}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 1)
-	pe, ok := e.events[0].(loop.PropertiesEvent)
-	require.True(t, ok)
-	got := opsToMap(pe.Operations)
-	v, present := got["thinking"]
-	assert.True(t, present, `"thinking" key must be present even when zero`)
-	assert.Equal(t, "0", v)
-}
-
-// TestHandler_EmitsUnknownWhenNil asserts that a nil ThinkingTokens pointer
-// is rendered as "?" rather than "0". The "?" sentinel is what the TUI turns
-// into Ψ ? so the user can distinguish "provider did not report thinking"
-// from "provider reported zero thinking". This is the only behavior change
-// introduced by the *int conversion; all prior "zero" expectations relied on
-// the SDK's silent zero-default for absent fields.
-func TestHandler_EmitsUnknownWhenNil(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	err := h.Handle(context.Background(), artifact.Usage{}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 1)
-	pe, ok := e.events[0].(loop.PropertiesEvent)
-	require.True(t, ok)
-	got := opsToMap(pe.Operations)
-	v, present := got["thinking"]
-	assert.True(t, present, `"thinking" key must be present even when unknown`)
-	assert.Equal(t, "?", v)
-}
-
-func TestHandler_EmitsCacheUsageAndClearsStaleValues(t *testing.T) {
-	h := New()
-	var e mockEmitter
-
-	err := h.Handle(context.Background(), artifact.Usage{
-		PromptTokens:     100,
-		CompletionTokens: 20,
-		TotalTokens:      120,
-		CacheReadTokens:  80,
-		CacheWriteTokens: 10,
-	}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 1)
-	first := e.events[0].(loop.PropertiesEvent)
-	assertOpsContain(t, first.Operations, "cache_read", "80")
-	assertOpsContain(t, first.Operations, "cache_write", "10")
-
-	err = h.Handle(context.Background(), artifact.Usage{
-		PromptTokens:     120,
-		CompletionTokens: 30,
-		TotalTokens:      150,
-	}, &e)
-	require.NoError(t, err)
-
-	require.Len(t, e.events, 2)
-	second := e.events[1].(loop.PropertiesEvent)
-	assertOpsDelete(t, second.Operations, "cache_read")
-	assertOpsDelete(t, second.Operations, "cache_write")
-}
-
-// opsToMap folds an Operations stream into a key/value map for tests
-// that compare against the legacy map[string]string shape. Set ops
-// overwrite earlier values for the same key; delete ops remove the
-// key entirely.
-func opsToMap(ops []loop.PropertyOperation) map[string]string {
-	out := make(map[string]string, len(ops))
-	for _, op := range ops {
-		switch op.Op {
-		case loop.PropertyOpSet:
-			out[op.Key] = op.Value
-		case loop.PropertyOpDelete:
-			delete(out, op.Key)
+func TestTrack(t *testing.T) {
+	var latest = make(map[string]string)
+	st := ledger.NewThread()
+	step := loop.New(Track(), loop.WithState(st), loop.WithOnEmit(func(_ context.Context, event loop.OutputEvent) {
+		if e, ok := event.(loop.PropertiesEvent); ok {
+			for _, op := range e.Operations {
+				if op.Op == loop.PropertyOpDelete {
+					delete(latest, op.Key)
+				} else {
+					latest[op.Key] = op.Value
+				}
+			}
 		}
-	}
-	return out
+	}))
+	t.Cleanup(func() { require.NoError(t, step.Close()) })
+	_, err := step.Submit(t.Context(), st, ledger.RoleUser, artifact.Text{Content: "look it up"})
+	require.NoError(t, err)
+
+	// Two inferences in the same user turn, separated by a tool result.
+	first := response{arts: []artifact.Artifact{
+		artifact.ToolCall{ID: "call", Name: "lookup"},
+		artifact.Usage{InputTokens: new(100), OutputTokens: new(10), CacheReadInputTokens: new(0), ReasoningOutputTokens: new(0)},
+	}}
+	_, err = step.Turn(t.Context(), st, models.Spec{}, first)
+	require.NoError(t, err)
+	require.Equal(t, "110", latest["total"])
+	require.Equal(t, "0", latest["cache_read"])
+	require.Equal(t, "0", latest["thinking"])
+	require.Equal(t, "0.0%", latest["cache_reuse"])
+	_, err = step.Submit(t.Context(), st, ledger.RoleTool, artifact.ToolResult{ToolCallID: "call", Content: "answer"})
+	require.NoError(t, err)
+
+	second := response{arts: []artifact.Artifact{artifact.Usage{InputTokens: new(300), OutputTokens: new(10), CacheReadInputTokens: new(150)}}}
+	_, err = step.Turn(t.Context(), st, models.Spec{}, second)
+	require.NoError(t, err)
+	require.Equal(t, "420", latest["total"])
+	require.Equal(t, "37.5%", latest["cache_reuse"])
+	require.NotContains(t, latest, "thinking")
+	require.NotContains(t, latest, "cache_reuse_coverage")
+
+	_, err = step.Turn(t.Context(), st, models.Spec{}, response{arts: []artifact.Artifact{artifact.Usage{InputTokens: new(600), OutputTokens: new(10)}}})
+	require.NoError(t, err)
+	require.Equal(t, "1030", latest["total"])
+	require.Equal(t, "37.5%", latest["cache_reuse"])
+	require.Equal(t, "2/3 calls (partial)", latest["cache_reuse_coverage"])
+
+	_, err = step.Turn(t.Context(), st, models.Spec{}, response{arts: []artifact.Artifact{artifact.Text{Content: "unmeasured"}}})
+	require.NoError(t, err)
+	require.NotContains(t, latest, "sent")
+	require.NotContains(t, latest, "received")
+	require.NotContains(t, latest, "cache_read")
+	require.Equal(t, "3/4 calls (partial)", latest["total_coverage"])
+	require.Equal(t, "2/4 calls (partial)", latest["cache_reuse_coverage"])
 }
 
-// assertOpsContain asserts that the Operations stream contains a set
-// op with the given key carrying the expected value. Fails the test
-// if the key is absent or the value differs.
-func assertOpsContain(t *testing.T, ops []loop.PropertyOperation, key, want string, msgAndArgs ...interface{}) {
-	t.Helper()
-	for _, op := range ops {
-		if op.Op != loop.PropertyOpSet || op.Key != key {
-			continue
+func TestTrackDoesNotCountIncompleteStream(t *testing.T) {
+	var latest loop.PropertiesEvent
+	step := loop.New(Track(), loop.WithOnEmit(func(_ context.Context, e loop.OutputEvent) {
+		if p, ok := e.(loop.PropertiesEvent); ok {
+			latest = p
 		}
-		assert.Equal(t, want, op.Value, msgAndArgs...)
-		return
-	}
-	t.Fatalf("set operation for key %q not present", key)
+	}))
+	t.Cleanup(func() { require.NoError(t, step.Close()) })
+	st := ledger.NewThread()
+	broken := errors.New("connection interrupted")
+	_, err := step.Turn(t.Context(), st, models.Spec{}, response{arts: []artifact.Artifact{artifact.Usage{InputTokens: new(1), OutputTokens: new(2)}}, err: broken})
+	require.ErrorIs(t, err, broken)
+	require.Contains(t, latest.Operations, property("total", ""))
+	require.Contains(t, latest.Operations, property("total_coverage", "0/1 calls (partial)"))
 }
 
-func assertOpsDelete(t *testing.T, ops []loop.PropertyOperation, key string) {
-	t.Helper()
-	for _, op := range ops {
-		if op.Op == loop.PropertyOpDelete && op.Key == key {
-			return
-		}
-	}
-	t.Fatalf("delete operation for key %q not present", key)
+type response struct {
+	arts []artifact.Artifact
+	err  error
 }
 
-// ptr returns a pointer to v. Test-only helper for building pointer-typed
-// literal values for Usage.ThinkingTokens, whose semantic distinguishes nil
-// (provider did not report) from a pointer to zero (provider reported zero).
-func ptr[T any](v T) *T { return &v }
+func (r response) Invoke(_ context.Context, _ ledger.State, _ models.Spec, ch chan<- artifact.Artifact, _ ...provider.InvokeOption) error {
+	for _, a := range r.arts {
+		ch <- a
+	}
+	return r.err
+}

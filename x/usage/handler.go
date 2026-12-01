@@ -1,102 +1,111 @@
-// Package usage provides a loop.Handler that aggregates token usage from
-// artifact.Usage artifacts and broadcasts running totals via PropertiesEvent.
-//
-// It is designed to be wired as a handler on a loop.Step alongside other
-// artifact handlers (e.g., tool execution). Usage artifacts are left in
-// state so models can optionally see consumption history; this handler
-// only aggregates and emits metadata.
-//
-// Example:
-//
-//	step := loop.New(loop.WithHandlers(usage.New(), otherHandler))
 package usage
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"sync"
 
 	"github.com/andrewhowdencom/ore/artifact"
+	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/loop"
 )
 
-// Handler aggregates token counts from artifact.Usage artifacts and emits a
-// PropertiesEvent after each one so conduits can display running totals.
-type Handler struct {
-	mu         sync.Mutex
-	prompt     int
-	completion int
-	total      int
-	// thinking holds the per-turn thinking-token count, or nil when the
-	// provider did not report `output_tokens_details` (e.g., a proxy
-	// that strips the field). When non-nil it is overwritten on every
-	// turn — never accumulated — because thinking token counts are a
-	// property of the most recent request, not the running total.
-	thinking *int
+// Track attaches a session-scoped usage tracker to a step. Each inference
+// clears the latest counts; only a completed assistant turn contributes to
+// the observed totals. Tool turns and duplicate streamed copies are ignored.
+func Track() loop.Option {
+	return func(step *loop.Step) {
+		var state tracker
+		loop.WithOnEmit(func(ctx context.Context, event loop.OutputEvent) {
+			if ops := state.observe(event); len(ops) > 0 {
+				step.Emit(ctx, loop.PropertiesEvent{Operations: ops, Ctx: event.Context()})
+			}
+		})(step)
+	}
 }
 
-// New creates a new usage aggregation handler.
-func New() *Handler {
-	return &Handler{}
+type tracker struct {
+	mu                                 sync.Mutex
+	awaiting                           bool
+	inferences, totalKnown, cacheKnown int
+	total, cacheRead, cacheInput       uint64
 }
 
-// Compile-time interface check.
-var _ loop.Handler = (*Handler)(nil)
+func (s *tracker) observe(event loop.OutputEvent) []loop.PropertyOperation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-// Handle inspects the artifact for artifact.Usage, adds its counts to the
-// running totals, and emits a PropertiesEvent with the aggregated values.
-// All other artifact kinds are ignored.
-func (h *Handler) Handle(ctx context.Context, art artifact.Artifact, e loop.Emitter) error {
-	u, ok := art.(artifact.Usage)
-	if !ok {
-		return nil
+	switch e := event.(type) {
+	case loop.LifecycleEvent:
+		if e.Phase == "submitted" {
+			s.awaiting = true
+			s.inferences++
+			return s.properties(artifact.Usage{})
+		}
+	case loop.TurnCompleteEvent:
+		if !s.awaiting || e.Turn.Role != ledger.RoleAssistant {
+			return nil
+		}
+		s.awaiting = false
+		for _, a := range e.Turn.Artifacts {
+			if u, ok := a.(artifact.Usage); ok {
+				if total, known := u.TotalTokens(); known {
+					s.total += uint64(total)
+					s.totalKnown++
+				}
+				if u.InputTokens != nil && u.CacheReadInputTokens != nil {
+					s.cacheInput += uint64(*u.InputTokens)
+					s.cacheRead += uint64(*u.CacheReadInputTokens)
+					s.cacheKnown++
+				}
+				return s.properties(u)
+			}
+		}
+	case loop.ErrorEvent:
+		s.awaiting = false
 	}
-
-	h.mu.Lock()
-	// Update: prompt, completion, and thinking track the last turn's values
-	// (current API request size), not cumulative. Total remains cumulative
-	// for billing tracking.
-	h.prompt = u.PromptTokens
-	h.completion = u.CompletionTokens
-	h.thinking = u.ThinkingTokens
-	h.total += u.TotalTokens
-	prompt := h.prompt
-	completion := h.completion
-	thinking := h.thinking
-	total := h.total
-	h.mu.Unlock()
-
-	operations := []loop.PropertyOperation{
-		{Op: loop.PropertyOpSet, Key: "sent", Value: strconv.Itoa(prompt)},
-		{Op: loop.PropertyOpSet, Key: "received", Value: strconv.Itoa(completion)},
-		{Op: loop.PropertyOpSet, Key: "thinking", Value: thinkingString(thinking)},
-		{Op: loop.PropertyOpSet, Key: "total", Value: strconv.Itoa(total)},
-		cacheOperation("cache_read", u.CacheReadTokens),
-		cacheOperation("cache_write", u.CacheWriteTokens),
-	}
-	e.Emit(ctx, loop.PropertiesEvent{Operations: operations})
 	return nil
 }
 
-// thinkingString renders the per-turn thinking-token count for the TUI
-// status bar. The three states map to three renderings:
-//
-//   - nil  -> "?"  (provider did not report; TUI shows Ψ ?)
-//   - &0   -> "0"  (provider reported zero; TUI shows Ψ 0)
-//   - &N   -> N    (provider reported N;    TUI shows Ψ N)
-//
-// Centralising the conversion here keeps the TUI free of pointer
-// arithmetic and lets the contract evolve in one place.
-func cacheOperation(key string, tokens int) loop.PropertyOperation {
-	if tokens == 0 {
-		return loop.PropertyOperation{Op: loop.PropertyOpDelete, Key: key}
+func (s *tracker) properties(u artifact.Usage) []loop.PropertyOperation {
+	ops := []loop.PropertyOperation{
+		countProperty("sent", u.InputTokens),
+		countProperty("received", u.OutputTokens),
+		countProperty("thinking", u.ReasoningOutputTokens),
+		countProperty("cache_read", u.CacheReadInputTokens),
+		countProperty("cache_write", u.CacheWriteInputTokens),
+		property("total_coverage", coverage(s.totalKnown, s.inferences)),
+		property("cache_reuse_coverage", coverage(s.cacheKnown, s.inferences)),
 	}
-	return loop.PropertyOperation{Op: loop.PropertyOpSet, Key: key, Value: strconv.Itoa(tokens)}
+	total := ""
+	if s.totalKnown > 0 {
+		total = strconv.FormatUint(s.total, 10)
+	}
+	rate := ""
+	if s.cacheInput > 0 {
+		rate = fmt.Sprintf("%.1f%%", 100*float64(s.cacheRead)/float64(s.cacheInput))
+	}
+	return append(ops, property("total", total), property("cache_reuse", rate))
 }
 
-func thinkingString(t *int) string {
-	if t == nil {
-		return "?"
+func coverage(known, all int) string {
+	if known == all {
+		return ""
 	}
-	return strconv.Itoa(*t)
+	return fmt.Sprintf("%d/%d calls (partial)", known, all)
+}
+
+func countProperty(key string, count *int) loop.PropertyOperation {
+	if count == nil {
+		return property(key, "")
+	}
+	return property(key, strconv.Itoa(*count))
+}
+
+func property(key, value string) loop.PropertyOperation {
+	if value == "" {
+		return loop.PropertyOperation{Op: loop.PropertyOpDelete, Key: key}
+	}
+	return loop.PropertyOperation{Op: loop.PropertyOpSet, Key: key, Value: value}
 }

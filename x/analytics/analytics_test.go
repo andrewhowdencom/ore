@@ -37,7 +37,7 @@ func TestAnalyzeTurns_Empty(t *testing.T) {
 func TestAnalyzeTurns_MixedArtifacts(t *testing.T) {
 	turns := []ledger.Turn{
 		{
-			Role:      ledger.RoleUser,
+			Role: ledger.RoleUser,
 			Artifacts: []artifact.Artifact{
 				artifact.Text{Content: "hello"},
 				artifact.Text{Content: "world"},
@@ -53,7 +53,7 @@ func TestAnalyzeTurns_MixedArtifacts(t *testing.T) {
 			Artifacts: []artifact.Artifact{
 				artifact.ToolCall{ID: "1", Name: "bash", Arguments: `{"cmd":"ls"}`},
 				artifact.Image{URL: "http://example.com/img.png"},
-				artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+				artifact.Usage{InputTokens: new(10), OutputTokens: new(5)},
 			},
 		},
 		{
@@ -278,7 +278,7 @@ func TestAnalyzeTurns_ToolResultOrphan(t *testing.T) {
 func TestAnalyzeTurns_UnknownArtifact(t *testing.T) {
 	turns := []ledger.Turn{
 		{
-			Role:      ledger.RoleUser,
+			Role: ledger.RoleUser,
 			Artifacts: []artifact.Artifact{
 				customArtifact{Data: "hello world"},
 			},
@@ -501,9 +501,9 @@ func TestAnalyzeTurns_ParallelToolCalls(t *testing.T) {
 	// same source "bash"), one for "file_read". Aggregated: 2 rows.
 	// Total: 4 rows.
 	want := []analytics.Stats{
-		{Kind: "tool_call", Source: "bash", Count: 2, Bytes: 0},       // bytes asserted below
-		{Kind: "tool_call", Source: "file_read", Count: 1, Bytes: 0},  // bytes asserted below
-		{Kind: "tool_result", Source: "bash", Count: 2, Bytes: 0},    // bytes asserted below
+		{Kind: "tool_call", Source: "bash", Count: 2, Bytes: 0},        // bytes asserted below
+		{Kind: "tool_call", Source: "file_read", Count: 1, Bytes: 0},   // bytes asserted below
+		{Kind: "tool_result", Source: "bash", Count: 2, Bytes: 0},      // bytes asserted below
 		{Kind: "tool_result", Source: "file_read", Count: 1, Bytes: 0}, // bytes asserted below
 	}
 	// Compute the expected bytes:

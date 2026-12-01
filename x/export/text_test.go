@@ -88,14 +88,14 @@ func TestText(t *testing.T) {
 				buf.Append(ledger.RoleAssistant,
 					artifact.Text{Content: "Here is an image."},
 					artifact.Image{URL: "https://example.com/img.png"},
-					artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+					artifact.Usage{InputTokens: new(10), OutputTokens: new(5)},
 				)
 				return Thread{
 					ID:    "thread-5",
 					Turns: buf.Turns(),
 				}
 			}(),
-			wantSubstr: []string{"Here is an image.", "[Image: https://example.com/img.png]", "prompt=10 completion=5 total=15"},
+			wantSubstr: []string{"Here is an image.", "[Image: https://example.com/img.png]", "input=10 output=5 total=15"},
 		},
 		{
 			name: "metadata",

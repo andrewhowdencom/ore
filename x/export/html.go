@@ -324,10 +324,7 @@ func renderArtifact(art artifact.Artifact) template.HTML {
 	case artifact.ToolResult:
 		return renderToolResultStandalone(a)
 	case artifact.Usage:
-		return template.HTML(fmt.Sprintf(
-			`<span class="usage">Tokens: prompt=%d / completion=%d / total=%d</span>`,
-			a.PromptTokens, a.CompletionTokens, a.TotalTokens,
-		))
+		return template.HTML(`<span class="usage">Tokens: ` + escapeHTML(usageSummary(a, " / ")) + `</span>`)
 	case artifact.Image:
 		return template.HTML(fmt.Sprintf(
 			`<img class="image" src="%s" alt="Image">`,

@@ -300,9 +300,41 @@ func TestProviderInvoke_UsageChunk(t *testing.T) {
 	assert.Equal(t, "usage", artifacts[0].Kind())
 	u, ok := artifacts[0].(artifact.Usage)
 	require.True(t, ok)
-	assert.Equal(t, 10, u.PromptTokens)
-	assert.Equal(t, 5, u.CompletionTokens)
-	assert.Equal(t, 15, u.TotalTokens)
+	assert.Equal(t, new(10), u.InputTokens)
+	assert.Equal(t, new(5), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 15, total)
+}
+
+func TestUsageSnapshots(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		updates []string
+		want    []artifact.Artifact
+	}{
+		{"no measurements", []string{`null`, `{}`, `{"total_tokens":0}`}, nil},
+		{"zero without positive total", []string{`{"prompt_tokens":0,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0}}`}, []artifact.Artifact{artifact.Usage{InputTokens: new(0), OutputTokens: new(0), CacheReadInputTokens: new(0)}}},
+		{"merge and prefer valid overrides independently", []string{
+			`{"prompt_tokens":10,"completion_tokens":1,"cache_creation_input_tokens":3,"prompt_tokens_details":{"cached_tokens":5,"cache_write_tokens":9}}`,
+			`{"completion_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":null,"completion_tokens_details":{"reasoning_tokens":0}}`,
+		}, []artifact.Artifact{artifact.Usage{InputTokens: new(10), OutputTokens: new(4), CacheReadInputTokens: new(0), CacheWriteInputTokens: new(3), ReasoningOutputTokens: new(0)}}},
+		{"nested write only", []string{`{"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":2},"cache_creation_input_tokens":"bad"}`}, []artifact.Artifact{artifact.Usage{CacheWriteInputTokens: new(2)}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var body strings.Builder
+			for _, update := range tt.updates {
+				fmt.Fprintf(&body, "data: {\"id\":\"test\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":%s}\n\n", update)
+			}
+			body.WriteString("data: [DONE]\n\n")
+			transport := &mockTransport{response: mockResponseSSE(body.String())}
+			p, err := New(WithAPIKey("test-key"), WithHTTPClient(mockClient(transport)))
+			require.NoError(t, err)
+			ch := make(chan artifact.Artifact, 10)
+			require.NoError(t, p.Invoke(t.Context(), ledger.NewThread(), models.Spec{Name: "gpt-4"}, ch))
+			require.Equal(t, tt.want, drainArtifacts(ch))
+		})
+	}
 }
 
 func TestProviderInvoke_MultipleTextArtifacts(t *testing.T) {
@@ -1460,9 +1492,11 @@ func TestProviderInvoke_WithUsage(t *testing.T) {
 
 	usage, ok := artifacts[1].(artifact.Usage)
 	require.True(t, ok, "second artifact should be Usage")
-	assert.Equal(t, 10, usage.PromptTokens)
-	assert.Equal(t, 5, usage.CompletionTokens)
-	assert.Equal(t, 15, usage.TotalTokens)
+	assert.Equal(t, new(10), usage.InputTokens)
+	assert.Equal(t, new(5), usage.OutputTokens)
+	total, known := usage.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 15, total)
 }
 
 func TestProviderInvoke_WithoutUsage(t *testing.T) {
@@ -1838,7 +1872,7 @@ func TestRecordUsage(t *testing.T) {
 	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 	_, span := tp.Tracer("test").Start(t.Context(), "provider.invoke")
 	thinking := 7
-	recordUsage(span, artifact.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CacheReadTokens: 80, CacheWriteTokens: 10, ThinkingTokens: &thinking})
+	recordUsage(span, artifact.Usage{InputTokens: new(100), OutputTokens: new(20), CacheReadInputTokens: new(80), CacheWriteInputTokens: new(10), ReasoningOutputTokens: &thinking})
 	span.End()
 
 	attrs := attributesByKey(sr.Ended()[0].Attributes())
@@ -2024,7 +2058,7 @@ func assertCacheControlEphemeral(t *testing.T, m map[string]any) {
 // TestProviderInvoke_UsageChunkWithOpenAICache verifies that an SSE chunk
 // whose usage payload includes the OpenAI-native prompt_tokens_details.
 // cached_tokens field causes artifact.Usage.CacheReadTokens to be
-// populated and CacheWriteTokens to remain zero.
+// populated and cache writes to remain unknown.
 func TestProviderInvoke_UsageChunkWithOpenAICache(t *testing.T) {
 	transport := &mockTransport{
 		response: mockResponseSSE(openaiCacheReadSSE(100, 25, 125, 80)),
@@ -2043,17 +2077,19 @@ func TestProviderInvoke_UsageChunkWithOpenAICache(t *testing.T) {
 	require.Len(t, artifacts, 1)
 	u, ok := artifacts[0].(artifact.Usage)
 	require.True(t, ok)
-	assert.Equal(t, 100, u.PromptTokens)
-	assert.Equal(t, 25, u.CompletionTokens)
-	assert.Equal(t, 125, u.TotalTokens)
-	assert.Equal(t, 80, u.CacheReadTokens, "OpenAI native cached_tokens should populate CacheReadTokens")
-	assert.Equal(t, 0, u.CacheWriteTokens, "OpenAI native has no cache_write equivalent")
+	assert.Equal(t, new(100), u.InputTokens)
+	assert.Equal(t, new(25), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 125, total)
+	assert.Equal(t, new(80), u.CacheReadInputTokens, "OpenAI native cached_tokens should populate CacheReadTokens")
+	assert.Nil(t, u.CacheWriteInputTokens, "OpenAI native has no cache_write equivalent")
 }
 
 // TestProviderInvoke_UsageChunkWithAnthropicCache verifies that an SSE
 // chunk whose usage payload includes the top-level
 // cache_read_input_tokens and cache_creation_input_tokens fields causes
-// both Usage.CacheReadTokens and Usage.CacheWriteTokens to be populated.
+// both usage cache counters to be populated.
 func TestProviderInvoke_UsageChunkWithAnthropicCache(t *testing.T) {
 	transport := &mockTransport{
 		response: mockResponseSSE(anthropicCacheSSE(200, 50, 250, 120, 30)),
@@ -2072,18 +2108,16 @@ func TestProviderInvoke_UsageChunkWithAnthropicCache(t *testing.T) {
 	require.Len(t, artifacts, 1)
 	u, ok := artifacts[0].(artifact.Usage)
 	require.True(t, ok)
-	assert.Equal(t, 200, u.PromptTokens)
-	assert.Equal(t, 50, u.CompletionTokens)
-	assert.Equal(t, 250, u.TotalTokens)
-	assert.Equal(t, 120, u.CacheReadTokens, "Anthropic-style cache_read_input_tokens should populate CacheReadTokens")
-	assert.Equal(t, 30, u.CacheWriteTokens, "Anthropic-style cache_creation_input_tokens should populate CacheWriteTokens")
+	assert.Equal(t, new(200), u.InputTokens)
+	assert.Equal(t, new(50), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 250, total)
+	assert.Equal(t, new(120), u.CacheReadInputTokens, "Anthropic-style cache_read_input_tokens should populate CacheReadTokens")
+	assert.Equal(t, new(30), u.CacheWriteInputTokens, "Anthropic-style cache_creation_input_tokens should populate CacheWriteTokens")
 }
 
-// TestProviderInvoke_UsageChunkNoCache verifies the additive change is a
-// true no-op: existing usageSSE test data with no cache fields still
-// produces a Usage artifact with CacheReadTokens and CacheWriteTokens
-// both at zero. This is the regression guard for the Usage struct
-// extension.
+// Missing cache counters remain unknown even when base usage is available.
 func TestProviderInvoke_UsageChunkNoCache(t *testing.T) {
 	transport := &mockTransport{
 		response: mockResponseSSE(usageSSE(10, 5, 15)),
@@ -2102,11 +2136,13 @@ func TestProviderInvoke_UsageChunkNoCache(t *testing.T) {
 	require.Len(t, artifacts, 1)
 	u, ok := artifacts[0].(artifact.Usage)
 	require.True(t, ok)
-	assert.Equal(t, 10, u.PromptTokens)
-	assert.Equal(t, 5, u.CompletionTokens)
-	assert.Equal(t, 15, u.TotalTokens)
-	assert.Equal(t, 0, u.CacheReadTokens, "no cache fields in response should leave CacheReadTokens zero")
-	assert.Equal(t, 0, u.CacheWriteTokens, "no cache fields in response should leave CacheWriteTokens zero")
+	assert.Equal(t, new(10), u.InputTokens)
+	assert.Equal(t, new(5), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 15, total)
+	assert.Nil(t, u.CacheReadInputTokens, "missing cache read is unknown")
+	assert.Nil(t, u.CacheWriteInputTokens, "missing cache write is unknown")
 }
 
 // ---------------------------------------------------------------------------
@@ -2187,20 +2223,10 @@ func TestProviderInvoke_EmitsStopReason_Length(t *testing.T) {
 
 	// text_delta, usage, stop_reason.
 	//
-	// The openai wire format delivers the usage chunk in a separate
-	// stream frame after the final delta (when include_usage is on).
-	// The adapter emits usage inline as it arrives, and emits the
-	// buffered StopReason after the loop closes — so the actual
-	// channel order is text → usage → stop_reason. The anthropic
-	// adapter has the opposite order (deltas → stop_reason → usage)
-	// because it buffers both and emits them together at
-	// message_stop. Callers that care about ordering should
-	// pattern-match on Kind, not positional index.
 	require.Len(t, artifacts, 3)
 	assert.Equal(t, "text_delta", artifacts[0].Kind())
-	assert.Equal(t, "usage", artifacts[1].Kind())
-	assert.Equal(t, "stop_reason", artifacts[2].Kind())
-	assert.Equal(t, artifact.StopReasonLength, artifacts[2].(artifact.StopReason).Reason)
+	assert.Equal(t, artifact.StopReason{Reason: artifact.StopReasonLength}, artifacts[1])
+	assert.Equal(t, "usage", artifacts[2].Kind())
 }
 
 // TestProviderInvoke_EmitsStopReason_ToolCalls asserts the canonical

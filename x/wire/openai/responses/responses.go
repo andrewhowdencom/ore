@@ -325,21 +325,44 @@ type responseDone struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
-	Usage *struct {
-		InputTokens       int `json:"input_tokens"`
-		OutputTokens      int `json:"output_tokens"`
-		TotalTokens       int `json:"total_tokens"`
-		InputTokenDetails struct {
-			CachedTokens     int `json:"cached_tokens"`
-			CacheWriteTokens int `json:"cache_write_tokens"`
-		} `json:"input_tokens_details"`
-		OutputTokenDetails *struct {
-			ReasoningTokens int `json:"reasoning_tokens"`
-		} `json:"output_tokens_details"`
-	} `json:"usage"`
+	Usage responseUsage `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
 	} `json:"error"`
+}
+
+type responseUsage struct {
+	InputTokens       tokenCount `json:"input_tokens"`
+	OutputTokens      tokenCount `json:"output_tokens"`
+	InputTokenDetails struct {
+		CachedTokens     tokenCount `json:"cached_tokens"`
+		CacheWriteTokens tokenCount `json:"cache_write_tokens"`
+	} `json:"input_tokens_details"`
+	OutputTokenDetails struct {
+		ReasoningTokens tokenCount `json:"reasoning_tokens"`
+	} `json:"output_tokens_details"`
+}
+
+// A malformed optional counter is not a measurement and must not hide
+// other counters or turn a completed response into an error.
+type tokenCount struct{ value *int }
+
+func (c *tokenCount) UnmarshalJSON(data []byte) error {
+	var value *int
+	if err := json.Unmarshal(data, &value); err == nil && value != nil && *value >= 0 {
+		c.value = value
+	}
+	return nil
+}
+
+func (u responseUsage) artifact() artifact.Usage {
+	return artifact.Usage{
+		InputTokens:           u.InputTokens.value,
+		OutputTokens:          u.OutputTokens.value,
+		CacheReadInputTokens:  u.InputTokenDetails.CachedTokens.value,
+		CacheWriteInputTokens: u.InputTokenDetails.CacheWriteTokens.value,
+		ReasoningOutputTokens: u.OutputTokenDetails.ReasoningTokens.value,
+	}
 }
 
 func consumeSSE(ctx context.Context, body io.Reader, ch chan<- artifact.Artifact, span trace.Span) error {
@@ -460,25 +483,11 @@ func handleEvent(ctx context.Context, data []byte, ch chan<- artifact.Artifact, 
 		if err := emit(ctx, ch, artifact.StopReason{Reason: reason}); err != nil {
 			return err
 		}
-		if done.Usage != nil {
-			var thinking *int
-			if done.Usage.OutputTokenDetails != nil {
-				value := done.Usage.OutputTokenDetails.ReasoningTokens
-				thinking = &value
-			}
-			usage := artifact.Usage{
-				PromptTokens:     done.Usage.InputTokens,
-				CompletionTokens: done.Usage.OutputTokens,
-				TotalTokens:      done.Usage.TotalTokens,
-				CacheReadTokens:  done.Usage.InputTokenDetails.CachedTokens,
-				CacheWriteTokens: done.Usage.InputTokenDetails.CacheWriteTokens,
-				ThinkingTokens:   thinking,
-			}
+		state.completed = true
+		if usage := done.Usage.artifact(); usage != (artifact.Usage{}) {
 			recordUsage(span, usage)
-			state.completed = true
 			return emit(ctx, ch, usage)
 		}
-		state.completed = true
 	case "response.failed", "error":
 		if event.Error != nil && event.Error.Message != "" {
 			return errors.New(event.Error.Message)
@@ -498,17 +507,23 @@ func recordUsage(span trace.Span, usage artifact.Usage) {
 	if span == nil {
 		return
 	}
-	attrs := []attribute.KeyValue{
-		attribute.Int("gen_ai.usage.input_tokens", usage.PromptTokens),
-		attribute.Int("gen_ai.usage.output_tokens", usage.CompletionTokens),
-		attribute.Int("gen_ai.usage.total_tokens", usage.TotalTokens),
-		attribute.Int("gen_ai.usage.cache_read.input_tokens", usage.CacheReadTokens),
-		attribute.Int("gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteTokens),
+	for _, field := range []struct {
+		key    string
+		tokens *int
+	}{
+		{"gen_ai.usage.input_tokens", usage.InputTokens},
+		{"gen_ai.usage.output_tokens", usage.OutputTokens},
+		{"gen_ai.usage.cache_read.input_tokens", usage.CacheReadInputTokens},
+		{"gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteInputTokens},
+		{"gen_ai.usage.reasoning.output_tokens", usage.ReasoningOutputTokens},
+	} {
+		if field.tokens != nil {
+			span.SetAttributes(attribute.Int(field.key, *field.tokens))
+		}
 	}
-	if usage.ThinkingTokens != nil {
-		attrs = append(attrs, attribute.Int("gen_ai.usage.reasoning.output_tokens", *usage.ThinkingTokens))
+	if total, ok := usage.TotalTokens(); ok {
+		span.SetAttributes(attribute.Int("gen_ai.usage.total_tokens", total))
 	}
-	span.SetAttributes(attrs...)
 }
 
 func (s *streamState) emitToolCall(ctx context.Context, ch chan<- artifact.Artifact, delta artifact.ToolCallDelta) error {

@@ -395,6 +395,8 @@ components:
         total_tokens:
           type: integer
           description: Total token count (usage)
+        usage:
+          $ref: '#/components/schemas/UsageCounts'
         index:
           type: integer
           description: Parallel tool call index (tool_call_delta)
@@ -576,8 +578,32 @@ components:
           type: integer
         total_tokens:
           type: integer
+        usage:
+          $ref: '#/components/schemas/UsageCounts'
         context:
           $ref: '#/components/schemas/EventContext'
+
+    UsageCounts:
+      type: object
+      description: Final per-inference token counts. Omitted counters are unknown, not zero.
+      properties:
+        input_tokens:
+          type: integer
+          minimum: 0
+          description: All input tokens, including cache reads and writes.
+        output_tokens:
+          type: integer
+          minimum: 0
+          description: All output tokens, including reasoning.
+        cache_read_input_tokens:
+          type: integer
+          minimum: 0
+        cache_write_input_tokens:
+          type: integer
+          minimum: 0
+        reasoning_output_tokens:
+          type: integer
+          minimum: 0
 
     ImageEvent:
       type: object

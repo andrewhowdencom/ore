@@ -38,10 +38,12 @@
 //
 // # Cache metrics
 //
-// When the host reports cache statistics in the streaming `usage` block,
-// the provider maps them to the artifact's CacheReadTokens and
-// CacheWriteTokens fields. The new ThinkingTokens field is populated
-// from usage.output_tokens_details.thinking_tokens when present.
+// The adapter merges usage counters from message_start and message_delta and
+// emits one final artifact.Usage. Anthropic input_tokens excludes cache reads
+// and writes. The artifact's inclusive input count is the sum of input_tokens,
+// cache_read_input_tokens and cache_creation_input_tokens when all are known.
+// Output includes reasoning; output_tokens_details.thinking_tokens reports its
+// reasoning subset. Omission is unknown, not zero.
 //
 // # Prompt caching
 //
