@@ -3,14 +3,14 @@ module github.com/andrewhowdencom/ore/x/provider/anthropic
 go 1.26.2
 
 require (
-	github.com/andrewhowdencom/ore v1.3.0
-	github.com/andrewhowdencom/ore/x/wire/anthropic v0.2.3
+	github.com/andrewhowdencom/ore v1.4.3
+	github.com/andrewhowdencom/ore/x/wire/anthropic v0.2.5
 	github.com/stretchr/testify v1.11.1
 	go.opentelemetry.io/otel/trace v1.44.0
 )
 
 require (
-	github.com/andrewhowdencom/ore/x/provider/retry v0.0.3 // indirect
+	github.com/andrewhowdencom/ore/x/provider/retry v0.0.4 // indirect
 	github.com/anthropics/anthropic-sdk-go v1.50.1 // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
