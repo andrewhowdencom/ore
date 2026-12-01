@@ -4,7 +4,7 @@ go 1.26.2
 
 require (
 	github.com/andrewhowdencom/ore v1.4.3
-	github.com/andrewhowdencom/ore/x/wire/openai/responses v0.1.2
+	github.com/andrewhowdencom/ore/x/wire/openai/responses v0.1.3
 	github.com/stretchr/testify v1.11.1
 	go.opentelemetry.io/otel/trace v1.44.0
 )
