@@ -38,8 +38,10 @@ import (
 // selection, base URL, and SDK options without re-walking the option
 // list on every Invoke.
 type Provider struct {
-	client anthropic.Client
-	tracer trace.Tracer
+	service         string
+	attemptObserver provider.AttemptObserver
+	client          anthropic.Client
+	tracer          trace.Tracer
 	// isOpenRouter is the resolved boolean used to choose the
 	// OpenRouter branch (`Authorization: Bearer <key>`) over the
 	// Anthropic native branch (`x-api-key: <key>`). Resolved at
@@ -357,10 +359,12 @@ func applyInvokeOptions(opts ...provider.InvokeOption) invokeOptions {
 
 // config holds the build-time configuration for the Provider.
 type config struct {
-	apiKey     string
-	baseURL    string
-	httpClient option.HTTPClient
-	tracer     trace.Tracer
+	service         string
+	attemptObserver provider.AttemptObserver
+	apiKey          string
+	baseURL         string
+	httpClient      option.HTTPClient
+	tracer          trace.Tracer
 	// nameResolver translates the canonical [models.Spec.Name] into
 	// the wire name understood by the upstream host. It is invoked
 	// once per [Provider.Invoke] on the effective model. The default
@@ -448,6 +452,16 @@ func WithTracer(tracer trace.Tracer) Option {
 	}
 }
 
+// WithAttemptObserver observes one completed model attempt per Invoke. Service
+// identifies the configured LLM service, independent of the wire protocol.
+// A nil observer disables reporting.
+func WithAttemptObserver(service string, observer provider.AttemptObserver) Option {
+	return func(c *config) {
+		c.service = service
+		c.attemptObserver = observer
+	}
+}
+
 // New creates an Anthropic-compatible provider. WithAPIKey is
 // required; all other options are optional. The base URL is inspected
 // once at construction time to decide which auth header to apply, so
@@ -472,6 +486,10 @@ func New(opts ...Option) (*Provider, error) {
 	// Default to identity resolution. WithNameResolver already
 	// guards against nil resolvers, but the zero-value config
 	// (no WithNameResolver supplied) still needs a default.
+	if cfg.attemptObserver != nil && cfg.service == "" {
+		return nil, fmt.Errorf("anthropic: attempt observer requires a service name")
+	}
+
 	if cfg.nameResolver == nil {
 		cfg.nameResolver = identityNameResolver
 	}
@@ -479,10 +497,12 @@ func New(opts ...Option) (*Provider, error) {
 	sdkOpts := buildSDKOptions(cfg)
 
 	return &Provider{
-		client:       anthropic.NewClient(sdkOpts...),
-		tracer:       cfg.tracer,
-		isOpenRouter: isOpenRouter(cfg.baseURL),
-		nameResolver: cfg.nameResolver,
+		service:         cfg.service,
+		attemptObserver: cfg.attemptObserver,
+		client:          anthropic.NewClient(sdkOpts...),
+		tracer:          cfg.tracer,
+		isOpenRouter:    isOpenRouter(cfg.baseURL),
+		nameResolver:    cfg.nameResolver,
 	}, nil
 }
 
@@ -518,7 +538,15 @@ var _ provider.Provider = (*Provider)(nil)
 // The provider never closes the channel (the contract forbids it).
 // Every send is guarded by `select { case ch <- ...: case <-ctx.Done():
 // return ctx.Err() }` so context cancellation aborts the call promptly.
-func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) error {
+func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) (err error) {
+	var effectiveModel string
+	var pendingUsage messageUsage
+	if p.attemptObserver != nil {
+		defer func(caller context.Context) {
+			p.attemptObserver.Complete(caller, p.service, effectiveModel, pendingUsage.snapshot(), err)
+		}(ctx)
+	}
+
 	var span trace.Span
 	if p.tracer != nil {
 		ctx, span = p.tracer.Start(ctx, "provider.invoke", trace.WithSpanKind(trace.SpanKindClient))
@@ -562,7 +590,7 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 		inv.thinkingLevel = spec.ThinkingLevel
 		inv.thinkingLevelSet = true
 	}
-	effectiveModel := spec.Name
+	effectiveModel = spec.Name
 	if p.nameResolver != nil {
 		effectiveModel = p.nameResolver(spec.Name)
 	}
@@ -631,7 +659,6 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 
 	// Anthropic distributes cumulative usage across message_start and
 	// message_delta. Assemble one final snapshot, not one report per event.
-	var pendingUsage messageUsage
 	var pendingStopReason artifact.StopReasonKind
 
 	for stream.Next() {
@@ -993,7 +1020,8 @@ func buildSDKOptions(cfg *config) []option.RequestOption {
 	if isOpenRouter(cfg.baseURL) {
 		authOpt = option.WithAuthToken(cfg.apiKey)
 	}
-	sdkOpts := []option.RequestOption{authOpt}
+	// Leave retries to Ore's retry decorator, where each attempt is visible.
+	sdkOpts := []option.RequestOption{authOpt, option.WithMaxRetries(0)}
 	if cfg.baseURL != "" {
 		sdkOpts = append(sdkOpts, option.WithBaseURL(cfg.baseURL))
 	}

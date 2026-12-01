@@ -7,6 +7,7 @@ require (
 	github.com/andrewhowdencom/ore/x/conduit/http v0.9.2
 	github.com/andrewhowdencom/ore/x/conduit/tui v0.12.14
 	github.com/andrewhowdencom/ore/x/provider/openai v0.6.7
+	github.com/andrewhowdencom/ore/x/provider/retry v0.0.3
 	github.com/andrewhowdencom/ore/x/tool v0.6.1
 	github.com/andrewhowdencom/ore/x/tool/calculator v0.4.1
 	github.com/andrewhowdencom/ore/x/tool/filesystem v0.5.3
@@ -21,7 +22,6 @@ require (
 	github.com/andrewhowdencom/ore/x/compaction v0.5.1 // indirect
 	github.com/andrewhowdencom/ore/x/conduit v0.2.2 // indirect
 	github.com/andrewhowdencom/ore/x/llmbytes v0.1.2 // indirect
-	github.com/andrewhowdencom/ore/x/provider/retry v0.0.3 // indirect
 	github.com/andrewhowdencom/ore/x/tool/truncate v0.1.1 // indirect
 	github.com/andrewhowdencom/ore/x/wire/openai/chatcompletions v0.1.1 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect

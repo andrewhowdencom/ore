@@ -20,6 +20,7 @@ import (
 	"github.com/andrewhowdencom/ore/artifact"
 	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/models"
+	"github.com/andrewhowdencom/ore/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,6 +74,21 @@ func TestDeviceLoginPersistsCredentialsAndAuthorizesInvoke(t *testing.T) {
 	p2, err := New(WithIssuer(server.URL), WithResponsesEndpoint(server.URL+"/responses"), WithCredentialPath(path))
 	require.NoError(t, err)
 	require.NoError(t, p2.Invoke(context.Background(), ledger.NewThread(), models.Spec{Name: "gpt-test"}, make(chan artifact.Artifact, 4)))
+}
+
+func TestObserveAttemptBeforeLogin(t *testing.T) {
+	var observed []provider.Attempt
+	p, err := New(WithCredentialPath(filepath.Join(t.TempDir(), "credentials.json")),
+		WithAttemptObserver(func(_ context.Context, a provider.Attempt) { observed = append(observed, a) }),
+	)
+	require.NoError(t, err)
+	err = p.Invoke(t.Context(), ledger.NewThread(), models.Spec{Name: "gpt-test"}, make(chan artifact.Artifact, 1))
+	require.ErrorIs(t, err, ErrNotLoggedIn)
+	require.Len(t, observed, 1)
+	assert.Equal(t, "codex", observed[0].Service)
+	assert.Equal(t, "gpt-test", observed[0].Model)
+	assert.Equal(t, provider.AttemptFailed, observed[0].Outcome)
+	assert.Equal(t, artifact.Usage{}, observed[0].Usage)
 }
 
 func TestBrowserLoginCompletesThroughLoopbackCallback(t *testing.T) {

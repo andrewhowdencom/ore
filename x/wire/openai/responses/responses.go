@@ -34,11 +34,13 @@ type RequestEditor func(context.Context, *http.Request) error
 type Option func(*config)
 
 type config struct {
-	endpoint     string
-	httpClient   *http.Client
-	requestEdit  RequestEditor
-	nameResolver func(string) string
-	tracer       trace.Tracer
+	service         string
+	attemptObserver provider.AttemptObserver
+	endpoint        string
+	httpClient      *http.Client
+	requestEdit     RequestEditor
+	nameResolver    func(string) string
+	tracer          trace.Tracer
 }
 
 // WithEndpoint selects the complete Responses endpoint URL.
@@ -60,13 +62,25 @@ func WithNameResolver(resolve func(string) string) Option {
 // WithTracer enables provider invocation and HTTP lifecycle tracing.
 func WithTracer(tracer trace.Tracer) Option { return func(c *config) { c.tracer = tracer } }
 
+// WithAttemptObserver observes one completed model attempt per Invoke. Service
+// identifies the configured LLM service, independent of the wire protocol.
+// A nil observer disables reporting.
+func WithAttemptObserver(service string, observer provider.AttemptObserver) Option {
+	return func(c *config) {
+		c.service = service
+		c.attemptObserver = observer
+	}
+}
+
 // Provider implements provider.Provider using the OpenAI Responses protocol.
 type Provider struct {
-	endpoint     string
-	httpClient   *http.Client
-	requestEdit  RequestEditor
-	nameResolver func(string) string
-	tracer       trace.Tracer
+	service         string
+	attemptObserver provider.AttemptObserver
+	endpoint        string
+	httpClient      *http.Client
+	requestEdit     RequestEditor
+	nameResolver    func(string) string
+	tracer          trace.Tracer
 }
 
 // New constructs a Responses wire provider.
@@ -81,11 +95,17 @@ func New(opts ...Option) (*Provider, error) {
 	if cfg.httpClient == nil {
 		return nil, errors.New("responses: HTTP client is nil")
 	}
+	if cfg.attemptObserver != nil && cfg.service == "" {
+		return nil, errors.New("responses: attempt observer requires a service name")
+	}
+
 	if cfg.nameResolver == nil {
 		cfg.nameResolver = func(name string) string { return name }
 	}
 	return &Provider{
-		endpoint: cfg.endpoint, httpClient: cfg.httpClient,
+		service:         cfg.service,
+		attemptObserver: cfg.attemptObserver,
+		endpoint:        cfg.endpoint, httpClient: cfg.httpClient,
 		requestEdit: cfg.requestEdit, nameResolver: cfg.nameResolver, tracer: cfg.tracer,
 	}, nil
 }
@@ -131,16 +151,25 @@ type responseTool struct {
 }
 
 // Invoke serializes the ledger, streams a Responses request, and emits ore artifacts.
-func (p *Provider) Invoke(ctx context.Context, state ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) error {
+func (p *Provider) Invoke(ctx context.Context, state ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) (err error) {
+	var effectiveModel string
+	var stream streamState
+	if p.attemptObserver != nil {
+		defer func(caller context.Context) {
+			p.attemptObserver.Complete(caller, p.service, effectiveModel, stream.usage, err)
+		}(ctx)
+	}
+
 	if spec.Name == "" {
 		return errors.New("responses: spec.Name is empty; model identity is required")
 	}
-	ctx, span := p.startSpan(ctx, p.nameResolver(spec.Name))
+	effectiveModel = p.nameResolver(spec.Name)
+	ctx, span := p.startSpan(ctx, effectiveModel)
 	if span != nil {
 		defer span.End()
 	}
 
-	reqBody := p.buildRequest(ctx, state, spec, opts)
+	reqBody := buildRequest(ctx, state, spec, effectiveModel, opts)
 	if span != nil && reqBody.PromptCacheKey != "" {
 		span.SetAttributes(attribute.String("gen_ai.request.prompt_cache_key", reqBody.PromptCacheKey))
 	}
@@ -170,14 +199,14 @@ func (p *Provider) Invoke(ctx context.Context, state ledger.State, spec models.S
 		p.recordError(span, err)
 		return err
 	}
-	if err := consumeSSE(ctx, resp.Body, ch, span); err != nil {
+	if err := stream.consumeSSE(ctx, resp.Body, ch, span); err != nil {
 		p.recordError(span, err)
 		return fmt.Errorf("responses: read stream: %w", err)
 	}
 	return nil
 }
 
-func (p *Provider) buildRequest(ctx context.Context, state ledger.State, spec models.Spec, opts []provider.InvokeOption) responseRequest {
+func buildRequest(ctx context.Context, state ledger.State, spec models.Spec, model string, opts []provider.InvokeOption) responseRequest {
 	instructions, input := serializeState(state)
 	var tools []tool.Tool
 	var sessionID string
@@ -197,7 +226,7 @@ func (p *Provider) buildRequest(ctx context.Context, state ledger.State, spec mo
 		maxTokens = spec.MaxOutputTokens
 	}
 	result := responseRequest{
-		Model: p.nameResolver(spec.Name), Instructions: instructions, Input: input,
+		Model: model, Instructions: instructions, Input: input,
 		ToolChoice: "auto", ParallelToolCalls: true, Store: false, Stream: true,
 		Include: []string{"reasoning.encrypted_content"}, Temperature: spec.Temperature,
 		TopP: spec.TopP, MaxOutputTokens: maxTokens, PromptCacheKey: sessionID,
@@ -365,20 +394,19 @@ func (u responseUsage) artifact() artifact.Usage {
 	}
 }
 
-func consumeSSE(ctx context.Context, body io.Reader, ch chan<- artifact.Artifact, span trace.Span) error {
+func (s *streamState) consumeSSE(ctx context.Context, body io.Reader, ch chan<- artifact.Artifact, span trace.Span) error {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	var data strings.Builder
-	state := streamState{}
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
 			if data.Len() > 0 {
-				if err := handleEvent(ctx, []byte(data.String()), ch, &state, span); err != nil {
+				if err := handleEvent(ctx, []byte(data.String()), ch, s, span); err != nil {
 					return err
 				}
 				data.Reset()
-				if state.completed {
+				if s.completed {
 					return nil
 				}
 			}
@@ -395,20 +423,21 @@ func consumeSSE(ctx context.Context, body io.Reader, ch chan<- artifact.Artifact
 		return err
 	}
 	if data.Len() > 0 {
-		if err := handleEvent(ctx, []byte(data.String()), ch, &state, span); err != nil {
+		if err := handleEvent(ctx, []byte(data.String()), ch, s, span); err != nil {
 			return err
 		}
-		if state.completed {
+		if s.completed {
 			return nil
 		}
 	}
-	if !state.completed {
+	if !s.completed {
 		return errors.New("stream closed before response.completed")
 	}
 	return nil
 }
 
 type streamState struct {
+	usage     artifact.Usage
 	toolUse   bool
 	completed bool
 	refusal   bool
@@ -467,6 +496,7 @@ func handleEvent(ctx context.Context, data []byte, ch chan<- artifact.Artifact, 
 		if err := json.Unmarshal(completedPayload, &done); err != nil {
 			return fmt.Errorf("decode completed response: %w", err)
 		}
+		state.usage = done.Usage.artifact()
 		if done.Error != nil && done.Error.Message != "" {
 			return errors.New(done.Error.Message)
 		}
@@ -484,19 +514,25 @@ func handleEvent(ctx context.Context, data []byte, ch chan<- artifact.Artifact, 
 			return err
 		}
 		state.completed = true
-		if usage := done.Usage.artifact(); usage != (artifact.Usage{}) {
+		if usage := state.usage; usage != (artifact.Usage{}) {
 			recordUsage(span, usage)
 			return emit(ctx, ch, usage)
 		}
 	case "response.failed", "error":
+		var failed responseDone
+		payload := event.Response
+		if len(payload) == 0 || bytes.Equal(payload, []byte("null")) {
+			payload = data
+		}
+		decodeErr := json.Unmarshal(payload, &failed)
+		if decodeErr == nil {
+			state.usage = failed.Usage.artifact()
+		}
 		if event.Error != nil && event.Error.Message != "" {
 			return errors.New(event.Error.Message)
 		}
-		if len(event.Response) > 0 {
-			var failed responseDone
-			if json.Unmarshal(event.Response, &failed) == nil && failed.Error != nil && failed.Error.Message != "" {
-				return errors.New(failed.Error.Message)
-			}
+		if decodeErr == nil && failed.Error != nil && failed.Error.Message != "" {
+			return errors.New(failed.Error.Message)
 		}
 		return errors.New("responses stream failed")
 	}

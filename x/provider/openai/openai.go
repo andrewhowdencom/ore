@@ -78,6 +78,11 @@ func WithNameResolver(r func(canonical string) string) Option {
 	return openaiwire.WithNameResolver(r)
 }
 
+// WithAttemptObserver observes one completed model attempt per invocation.
+func WithAttemptObserver(observer provider.AttemptObserver) Option {
+	return openaiwire.WithAttemptObserver("openai", observer)
+}
+
 // WithTracer configures an OpenTelemetry tracer for the provider.
 func WithTracer(tracer trace.Tracer) Option { return openaiwire.WithTracer(tracer) }
 
