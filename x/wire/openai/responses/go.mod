@@ -3,8 +3,8 @@ module github.com/andrewhowdencom/ore/x/wire/openai/responses
 go 1.26.2
 
 require (
-	github.com/andrewhowdencom/ore v1.4.1
-	github.com/andrewhowdencom/ore/x/provider/retry v0.0.3
+	github.com/andrewhowdencom/ore v1.4.3
+	github.com/andrewhowdencom/ore/x/provider/retry v0.0.4
 	github.com/stretchr/testify v1.11.1
 	go.opentelemetry.io/contrib/instrumentation/net/http/httptrace/otelhttptrace v0.69.0
 	go.opentelemetry.io/otel v1.44.0
@@ -26,6 +26,6 @@ require (
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
 
-replace github.com/andrewhowdencom/ore/x/provider/retry => ../../../provider/retry
-
 replace github.com/andrewhowdencom/ore => ../../../..
+
+replace github.com/andrewhowdencom/ore/x/provider/retry => ../../../provider/retry
