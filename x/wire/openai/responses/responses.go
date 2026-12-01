@@ -39,6 +39,7 @@ type config struct {
 	endpoint        string
 	httpClient      *http.Client
 	requestEdit     RequestEditor
+	sessionIDHeader string
 	nameResolver    func(string) string
 	tracer          trace.Tracer
 }
@@ -52,6 +53,12 @@ func WithHTTPClient(client *http.Client) Option { return func(c *config) { c.htt
 // WithRequestEditor installs service-specific authentication and headers.
 func WithRequestEditor(editor RequestEditor) Option {
 	return func(c *config) { c.requestEdit = editor }
+}
+
+// WithSessionIDHeader also sends a nonempty prompt cache key in the named HTTP
+// header. By default, the key is only sent in the request body.
+func WithSessionIDHeader(name string) Option {
+	return func(c *config) { c.sessionIDHeader = name }
 }
 
 // WithNameResolver maps a canonical model name to the name accepted by the host.
@@ -79,6 +86,7 @@ type Provider struct {
 	endpoint        string
 	httpClient      *http.Client
 	requestEdit     RequestEditor
+	sessionIDHeader string
 	nameResolver    func(string) string
 	tracer          trace.Tracer
 }
@@ -106,7 +114,8 @@ func New(opts ...Option) (*Provider, error) {
 		service:         cfg.service,
 		attemptObserver: cfg.attemptObserver,
 		endpoint:        cfg.endpoint, httpClient: cfg.httpClient,
-		requestEdit: cfg.requestEdit, nameResolver: cfg.nameResolver, tracer: cfg.tracer,
+		requestEdit: cfg.requestEdit, sessionIDHeader: cfg.sessionIDHeader,
+		nameResolver: cfg.nameResolver, tracer: cfg.tracer,
 	}, nil
 }
 
@@ -183,6 +192,9 @@ func (p *Provider) Invoke(ctx context.Context, state ledger.State, spec models.S
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
+	if p.sessionIDHeader != "" && reqBody.PromptCacheKey != "" {
+		req.Header.Set(p.sessionIDHeader, reqBody.PromptCacheKey)
+	}
 	if p.requestEdit != nil {
 		if err := p.requestEdit(ctx, req); err != nil {
 			return fmt.Errorf("responses: authorize request: %w", err)

@@ -76,6 +76,43 @@ func TestDeviceLoginPersistsCredentialsAndAuthorizesInvoke(t *testing.T) {
 	require.NoError(t, p2.Invoke(context.Background(), ledger.NewThread(), models.Spec{Name: "gpt-test"}, make(chan artifact.Artifact, 4)))
 }
 
+func TestInvokeSessionID(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		opts []provider.InvokeOption
+		want string
+	}{
+		{name: "set", opts: []provider.InvokeOption{WithSessionID("thread-1")}, want: "thread-1"},
+		{name: "unset"},
+		{name: "empty clears previous option", opts: []provider.InvokeOption{WithSessionID("thread-1"), WithSessionID("")}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				if tt.want == "" {
+					assert.Empty(t, r.Header.Values("session-id"))
+					assert.NotContains(t, body, "prompt_cache_key")
+				} else {
+					assert.Equal(t, []string{tt.want}, r.Header.Values("session-id"))
+					assert.Equal(t, tt.want, body["prompt_cache_key"])
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"status":"completed"}}`+"\n\n")
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			require.NoError(t, saveCredential(path, credential{AccessToken: "access", RefreshToken: "refresh", AccountID: "account"}))
+			p, err := New(WithResponsesEndpoint(server.URL), WithCredentialPath(path))
+			require.NoError(t, err)
+			require.NoError(t, p.Invoke(t.Context(), ledger.NewThread(), models.Spec{Name: "gpt-test"}, make(chan artifact.Artifact, 4), tt.opts...))
+		})
+	}
+}
+
 func TestObserveAttemptBeforeLogin(t *testing.T) {
 	var observed []provider.Attempt
 	p, err := New(WithCredentialPath(filepath.Join(t.TempDir(), "credentials.json")),
