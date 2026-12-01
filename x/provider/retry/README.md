@@ -37,6 +37,12 @@ The decorated provider is a drop-in replacement for the inner one — same
 `Invoke(ctx, state, spec, ch, opts...)` signature, same streaming
 contract.
 
+Ore's Anthropic Messages and OpenAI Chat Completions wires disable SDK-level
+retries; the Responses wire does not use a retrying SDK. Use this decorator
+explicitly when you want Ore to retry. An observer configured on the inner
+provider sees one [usage observation](../../../docs/reference/usage.md#observe-usage-per-attempt)
+per invocation the decorator actually makes, not one for the entire retry loop.
+
 ## Default Behavior
 
 | Setting | Default |

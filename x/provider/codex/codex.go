@@ -21,14 +21,15 @@ const defaultResponsesEndpoint = "https://chatgpt.com/backend-api/codex/response
 type Option func(*config)
 
 type config struct {
-	httpClient     *http.Client
-	responsesURL   string
-	issuerURL      string
-	clientID       string
-	credentialPath string
-	originator     string
-	callbackPorts  []int
-	tracer         trace.Tracer
+	httpClient      *http.Client
+	responsesURL    string
+	issuerURL       string
+	clientID        string
+	credentialPath  string
+	originator      string
+	callbackPorts   []int
+	tracer          trace.Tracer
+	attemptObserver provider.AttemptObserver
 }
 
 // WithHTTPClient replaces the client used for OAuth and inference.
@@ -56,6 +57,11 @@ func WithOriginator(originator string) Option { return func(c *config) { c.origi
 // WithCallbackPorts selects ports tried by browser login, in order.
 func WithCallbackPorts(ports ...int) Option {
 	return func(c *config) { c.callbackPorts = append([]int(nil), ports...) }
+}
+
+// WithAttemptObserver observes one completed model attempt per invocation.
+func WithAttemptObserver(observer provider.AttemptObserver) Option {
+	return func(c *config) { c.attemptObserver = observer }
 }
 
 // WithTracer enables tracing in the Responses wire.
@@ -96,6 +102,7 @@ func New(opts ...Option) (*Provider, error) {
 		responses.WithEndpoint(cfg.responsesURL),
 		responses.WithHTTPClient(cfg.httpClient),
 		responses.WithTracer(cfg.tracer),
+		responses.WithAttemptObserver("codex", cfg.attemptObserver),
 		responses.WithRequestEditor(auth.editRequest),
 	)
 	if err != nil {

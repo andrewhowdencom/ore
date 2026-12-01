@@ -120,7 +120,7 @@ func TestResponseUsagePresence(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ch := make(chan artifact.Artifact, 4)
 			fixture := `data: {"type":"response.completed","response":{"usage":` + tt.raw + `}}` + "\n\n"
-			require.NoError(t, consumeSSE(t.Context(), strings.NewReader(fixture), ch, nil))
+			require.NoError(t, (&streamState{}).consumeSSE(t.Context(), strings.NewReader(fixture), ch, nil))
 			close(ch)
 			var got []artifact.Usage
 			for a := range ch {
@@ -153,18 +153,18 @@ func TestInvokeHTTPErrorSupportsRetryClassifier(t *testing.T) {
 }
 
 func TestConsumeSSERejectsMalformedEvent(t *testing.T) {
-	err := consumeSSE(context.Background(), strings.NewReader("data: {nope}\n\n"), make(chan artifact.Artifact, 1), nil)
+	err := (&streamState{}).consumeSSE(context.Background(), strings.NewReader("data: {nope}\n\n"), make(chan artifact.Artifact, 1), nil)
 	require.ErrorContains(t, err, "decode SSE event")
 }
 
 func TestConsumeSSERequiresTerminalEvent(t *testing.T) {
-	err := consumeSSE(context.Background(), strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"), make(chan artifact.Artifact, 1), nil)
+	err := (&streamState{}).consumeSSE(context.Background(), strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"), make(chan artifact.Artifact, 1), nil)
 	require.ErrorContains(t, err, "stream closed before response.completed")
 }
 
 func TestConsumeSSEAcceptsTopLevelResponseDone(t *testing.T) {
 	ch := make(chan artifact.Artifact, 2)
-	err := consumeSSE(context.Background(), strings.NewReader("data: {\"type\":\"response.done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}\n\n"), ch, nil)
+	err := (&streamState{}).consumeSSE(context.Background(), strings.NewReader("data: {\"type\":\"response.done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}\n\n"), ch, nil)
 	require.NoError(t, err)
 	assert.Equal(t, artifact.StopReason{Reason: artifact.StopReasonStop}, <-ch)
 	assert.Equal(t, artifact.Usage{InputTokens: new(1), OutputTokens: new(2)}, <-ch)
@@ -180,7 +180,7 @@ func TestConsumeSSEPreservesFunctionCallIDAcrossArgumentDeltas(t *testing.T) {
 	}, "\n\n")
 	ch := make(chan artifact.Artifact, 4)
 
-	require.NoError(t, consumeSSE(context.Background(), strings.NewReader(stream), ch, nil))
+	require.NoError(t, (&streamState{}).consumeSSE(context.Background(), strings.NewReader(stream), ch, nil))
 	close(ch)
 
 	var accumulated artifact.Artifact
@@ -268,7 +268,7 @@ func TestConsumeSSEReconcilesCompletedFunctionCalls(t *testing.T) {
 			}
 			lines = append(lines, `data: {"type":"response.completed","response":{"status":"completed"}}`, "")
 			ch := make(chan artifact.Artifact, 32)
-			require.NoError(t, consumeSSE(context.Background(), strings.NewReader(strings.Join(lines, "\n\n")), ch, nil))
+			require.NoError(t, (&streamState{}).consumeSSE(context.Background(), strings.NewReader(strings.Join(lines, "\n\n")), ch, nil))
 			close(ch)
 
 			got := make(map[int]artifact.ToolCall)
@@ -289,7 +289,7 @@ func TestConsumeSSERejectsConflictingCompletedFunctionCall(t *testing.T) {
 		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"other\"}"}}`,
 		"",
 	}, "\n\n")
-	err := consumeSSE(context.Background(), strings.NewReader(stream), make(chan artifact.Artifact, 4), nil)
+	err := (&streamState{}).consumeSSE(context.Background(), strings.NewReader(stream), make(chan artifact.Artifact, 4), nil)
 	require.ErrorContains(t, err, "completed function call arguments differ")
 }
 

@@ -5,6 +5,18 @@ import (
 	anthropicwire "github.com/andrewhowdencom/ore/x/wire/anthropic"
 )
 
+// Option configures a OpenRouter provider.
+type Option func(*config)
+
+type config struct {
+	attemptObserver provider.AttemptObserver
+}
+
+// WithAttemptObserver observes one completed model attempt per invocation.
+func WithAttemptObserver(observer provider.AttemptObserver) Option {
+	return func(c *config) { c.attemptObserver = observer }
+}
+
 // nameResolver looks up the canonical spec name in the generated
 // lookup table and returns the OpenRouter wire name. On miss it
 // returns the canonical name verbatim so callers can still
@@ -25,8 +37,13 @@ func nameResolver(canonical string) string {
 // The returned value implements [provider.Provider] but is the
 // wire's concrete *Provider type; callers should depend on the
 // interface.
-func New(apiKey string) (provider.Provider, error) {
+func New(apiKey string, opts ...Option) (provider.Provider, error) {
+	var cfg config
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	return anthropicwire.New(
+		anthropicwire.WithAttemptObserver("openrouter", cfg.attemptObserver),
 		anthropicwire.WithAPIKey(apiKey),
 		anthropicwire.WithBaseURL(anthropicBaseURL),
 		anthropicwire.WithNameResolver(nameResolver),

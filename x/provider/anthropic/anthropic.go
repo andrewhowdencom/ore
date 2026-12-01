@@ -67,6 +67,11 @@ func WithNameResolver(r func(canonical string) string) Option {
 	return anthropicwire.WithNameResolver(r)
 }
 
+// WithAttemptObserver observes one completed model attempt per invocation.
+func WithAttemptObserver(observer provider.AttemptObserver) Option {
+	return anthropicwire.WithAttemptObserver("anthropic", observer)
+}
+
 // WithTracer configures an OpenTelemetry tracer for the provider.
 func WithTracer(tracer trace.Tracer) Option { return anthropicwire.WithTracer(tracer) }
 

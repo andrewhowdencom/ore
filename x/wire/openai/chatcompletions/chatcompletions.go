@@ -31,8 +31,10 @@ import (
 // Provider implements provider.Provider for OpenAI-compatible APIs using the
 // official OpenAI Go SDK.
 type Provider struct {
-	client openai.Client
-	tracer trace.Tracer
+	service         string
+	attemptObserver provider.AttemptObserver
+	client          openai.Client
+	tracer          trace.Tracer
 	// includeReasoning is the resolved decision about whether to opt into
 	// upstream reasoning traces via `reasoning: {include: true}` in the
 	// request body. Resolved once at construction from the explicit
@@ -209,6 +211,8 @@ func WithCacheControl() provider.InvokeOption {
 
 // config holds the build-time configuration for the Provider.
 type config struct {
+	service           string
+	attemptObserver   provider.AttemptObserver
 	bearerTokenSource BearerTokenSource
 	baseURL           string
 	httpClient        option.HTTPClient
@@ -306,6 +310,16 @@ func WithTracer(tracer trace.Tracer) Option {
 	}
 }
 
+// WithAttemptObserver observes one completed model attempt per Invoke. Service
+// identifies the configured LLM service, independent of the wire protocol.
+// A nil observer disables reporting.
+func WithAttemptObserver(service string, observer provider.AttemptObserver) Option {
+	return func(c *config) {
+		c.service = service
+		c.attemptObserver = observer
+	}
+}
+
 // New creates an OpenAI-compatible provider. The model identity is
 // supplied per-call via the [models.Spec] argument to [Provider.Invoke];
 // there is no constructor option for it. The [WithNameResolver]
@@ -325,11 +339,16 @@ func New(opts ...Option) (*Provider, error) {
 	// Default to identity resolution. WithNameResolver already
 	// guards against nil resolvers, but the zero-value config
 	// (no WithNameResolver supplied) still needs a default.
+	if cfg.attemptObserver != nil && cfg.service == "" {
+		return nil, fmt.Errorf("chatcompletions: attempt observer requires a service name")
+	}
+
 	if cfg.nameResolver == nil {
 		cfg.nameResolver = identityNameResolver
 	}
 
-	sdkOpts := []option.RequestOption{}
+	// Leave retries to Ore's retry decorator, where each attempt is visible.
+	sdkOpts := []option.RequestOption{option.WithMaxRetries(0)}
 	if cfg.baseURL != "" {
 		sdkOpts = append(sdkOpts, option.WithBaseURL(cfg.baseURL))
 	}
@@ -340,6 +359,8 @@ func New(opts ...Option) (*Provider, error) {
 	}
 
 	return &Provider{
+		service:          cfg.service,
+		attemptObserver:  cfg.attemptObserver,
 		client:           openai.NewClient(sdkOpts...),
 		tracer:           cfg.tracer,
 		includeReasoning: wantsReasoningInclude(cfg),
@@ -593,7 +614,15 @@ func concatText(artifacts []artifact.Artifact) string {
 // temperature, spec.ThinkingLevel is mapped to reasoning_effort,
 // spec.MaxOutputTokens is mapped to max_tokens, and spec.StopSequences
 // to the stop field.
-func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) error {
+func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec, ch chan<- artifact.Artifact, opts ...provider.InvokeOption) (err error) {
+	var effectiveModel string
+	var pendingUsage artifact.Usage
+	if p.attemptObserver != nil {
+		defer func(caller context.Context) {
+			p.attemptObserver.Complete(caller, p.service, effectiveModel, pendingUsage, err)
+		}(ctx)
+	}
+
 	var span trace.Span
 	if p.tracer != nil {
 		ctx, span = p.tracer.Start(ctx, "provider.invoke", trace.WithSpanKind(trace.SpanKindClient))
@@ -677,7 +706,7 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 	if spec.Name == "" {
 		return fmt.Errorf("openai: spec.Name is empty; model identity is required")
 	}
-	effectiveModel := spec.Name
+	effectiveModel = spec.Name
 	if p.nameResolver != nil {
 		effectiveModel = p.nameResolver(spec.Name)
 	}
@@ -804,7 +833,6 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 	// in translateFinishReason prevents the intermediate nulls from
 	// clobbering a previously-buffered reason.
 	var pendingStopReason artifact.StopReasonKind
-	var pendingUsage artifact.Usage
 
 	for stream.Next() {
 		chunk := stream.Current()
