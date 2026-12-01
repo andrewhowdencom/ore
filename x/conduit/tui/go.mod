@@ -6,8 +6,8 @@ require (
 	charm.land/bubbles/v2 v2.1.0
 	charm.land/bubbletea/v2 v2.0.6
 	charm.land/lipgloss/v2 v2.0.3
-	github.com/andrewhowdencom/ore v1.4.1
-	github.com/andrewhowdencom/ore/x/compaction v0.5.1
+	github.com/andrewhowdencom/ore v1.4.3
+	github.com/andrewhowdencom/ore/x/compaction v0.5.2
 	github.com/andrewhowdencom/ore/x/conduit v0.2.2
 	github.com/charmbracelet/glamour v1.0.0
 	github.com/charmbracelet/x/ansi v0.11.7
@@ -20,7 +20,7 @@ require (
 
 require (
 	github.com/alecthomas/chroma/v2 v2.20.0 // indirect
-	github.com/andrewhowdencom/ore/x/llmbytes v0.1.2 // indirect
+	github.com/andrewhowdencom/ore/x/llmbytes v0.1.3 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect
