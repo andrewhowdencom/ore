@@ -440,7 +440,7 @@ func TestStep_Turn_UsageArtifact(t *testing.T) {
 	prov := &mockProvider{
 		artifacts: []artifact.Artifact{
 			artifact.Text{Content: "world"},
-			artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+			artifact.Usage{InputTokens: new(10), OutputTokens: new(5)},
 		},
 	}
 
@@ -448,9 +448,11 @@ func TestStep_Turn_UsageArtifact(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotNil(t, capturedUsage)
-	assert.Equal(t, 10, capturedUsage.PromptTokens)
-	assert.Equal(t, 5, capturedUsage.CompletionTokens)
-	assert.Equal(t, 15, capturedUsage.TotalTokens)
+	assert.Equal(t, new(10), capturedUsage.InputTokens)
+	assert.Equal(t, new(5), capturedUsage.OutputTokens)
+	total, known := capturedUsage.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 15, total)
 }
 
 func TestStep_Turn_HandlerErrorAfterPartialProcessing(t *testing.T) {

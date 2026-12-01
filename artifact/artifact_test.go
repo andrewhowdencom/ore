@@ -70,7 +70,7 @@ func TestArtifactKinds(t *testing.T) {
 		{"image", Image{URL: "http://example.com/img.png"}, "image"},
 		{"tool_call", ToolCall{Name: "foo", Arguments: "{}"}, "tool_call"},
 		{"tool_result", ToolResult{ToolCallID: "call_1", Content: "ok"}, "tool_result"},
-		{"usage", Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}, "usage"},
+		{"usage", Usage{InputTokens: new(10), OutputTokens: new(5)}, "usage"},
 		{"image", Image{URL: "http://example.com/img.png"}, "image"},
 		{"reasoning", Reasoning{Content: "Let me think..."}, "reasoning"},
 		{"reasoning_signature", ReasoningSignature{Provider: "anthropic", SubKind: "signature", Data: "x"}, "reasoning_signature"},
@@ -485,52 +485,31 @@ func TestToolResult_MarshalJSON_WithValue(t *testing.T) {
 	assert.JSONEq(t, expected, string(data))
 }
 
-func TestUsage_MarshalJSON(t *testing.T) {
-	t.Run("zero cache fields are omitted", func(t *testing.T) {
-		data, err := json.Marshal(Usage{PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30})
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"kind":"usage","prompt_tokens":10,"completion_tokens":20,"total_tokens":30}`, string(data))
-	})
-
-	t.Run("non-zero cache fields are emitted", func(t *testing.T) {
-		data, err := json.Marshal(Usage{
-			PromptTokens:     10,
-			CompletionTokens: 20,
-			TotalTokens:      30,
-			CacheReadTokens:  8,
-			CacheWriteTokens: 2,
+func TestUsageRoundTrip(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		usage Usage
+		json  string
+		total int
+		known bool
+	}{
+		{"unknown", Usage{}, `{"kind":"usage"}`, 0, false},
+		{"partial", Usage{OutputTokens: new(2)}, `{"kind":"usage","output_tokens":2}`, 0, false},
+		{"zero", Usage{InputTokens: new(0), OutputTokens: new(0), CacheReadInputTokens: new(0), CacheWriteInputTokens: new(0), ReasoningOutputTokens: new(0)}, `{"kind":"usage","input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_write_input_tokens":0,"reasoning_output_tokens":0}`, 0, true},
+		{"positive", Usage{InputTokens: new(10), OutputTokens: new(5), CacheReadInputTokens: new(3), CacheWriteInputTokens: new(2), ReasoningOutputTokens: new(1)}, `{"kind":"usage","input_tokens":10,"output_tokens":5,"cache_read_input_tokens":3,"cache_write_input_tokens":2,"reasoning_output_tokens":1}`, 15, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := json.Marshal(tt.usage)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.json, string(data))
+			var restored Usage
+			require.NoError(t, json.Unmarshal(data, &restored))
+			assert.Equal(t, tt.usage, restored)
+			total, known := restored.TotalTokens()
+			assert.Equal(t, tt.known, known)
+			assert.Equal(t, tt.total, total)
 		})
-		require.NoError(t, err)
-		assert.JSONEq(t, `{"kind":"usage","prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"cache_read_tokens":8,"cache_write_tokens":2}`, string(data))
-	})
-
-	t.Run("cache read only is emitted without write", func(t *testing.T) {
-		data, err := json.Marshal(Usage{
-			PromptTokens:     100,
-			CompletionTokens: 50,
-			TotalTokens:      150,
-			CacheReadTokens:  42,
-		})
-		require.NoError(t, err)
-		// cache_write_tokens is omitted because it is the zero value.
-		assert.JSONEq(t, `{"kind":"usage","prompt_tokens":100,"completion_tokens":50,"total_tokens":150,"cache_read_tokens":42}`, string(data))
-	})
-
-	t.Run("round trips through json marshal and unmarshal", func(t *testing.T) {
-		original := Usage{
-			PromptTokens:     1000,
-			CompletionTokens: 250,
-			TotalTokens:      1250,
-			CacheReadTokens:  800,
-			CacheWriteTokens: 50,
-		}
-		data, err := json.Marshal(original)
-		require.NoError(t, err)
-
-		var roundTripped Usage
-		require.NoError(t, json.Unmarshal(data, &roundTripped))
-		assert.Equal(t, original, roundTripped)
-	})
+	}
 }
 
 func TestImage_MarshalJSON(t *testing.T) {
@@ -592,88 +571,3 @@ func TestReasoningSignature_AllKindValues(t *testing.T) {
 		})
 	}
 }
-
-func TestUsage_ThinkingTokens_Omitempty(t *testing.T) {
-	t.Run("nil thinking tokens are omitted", func(t *testing.T) {
-		data, err := json.Marshal(Usage{PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30})
-		require.NoError(t, err)
-		assert.JSONEq(t,
-			`{"kind":"usage","prompt_tokens":10,"completion_tokens":20,"total_tokens":30}`,
-			string(data),
-		)
-	})
-
-	t.Run("non-zero thinking tokens are emitted", func(t *testing.T) {
-		data, err := json.Marshal(Usage{
-			PromptTokens:     10,
-			CompletionTokens: 100,
-			TotalTokens:      110,
-			ThinkingTokens:   ptr(42),
-		})
-		require.NoError(t, err)
-		assert.JSONEq(t,
-			`{"kind":"usage","prompt_tokens":10,"completion_tokens":100,"total_tokens":110,"thinking_tokens":42}`,
-			string(data),
-		)
-	})
-
-	t.Run("explicitly-zero thinking tokens are emitted", func(t *testing.T) {
-		// A pointer to zero is distinct from a nil pointer: the provider
-		// reported "thinking tokens = 0" rather than "no thinking token
-		// info at all". encoding/json + omitempty drops nil pointers but
-		// emits a non-nil zero, which is exactly the contract we want.
-		data, err := json.Marshal(Usage{
-			PromptTokens:     10,
-			CompletionTokens: 20,
-			TotalTokens:      30,
-			ThinkingTokens:   ptr(0),
-		})
-		require.NoError(t, err)
-		assert.JSONEq(t,
-			`{"kind":"usage","prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"thinking_tokens":0}`,
-			string(data),
-		)
-	})
-
-	t.Run("non-zero thinking tokens round trip through marshal and unmarshal", func(t *testing.T) {
-		original := Usage{
-			PromptTokens:     100,
-			CompletionTokens: 250,
-			TotalTokens:      350,
-			ThinkingTokens:   ptr(80),
-		}
-		data, err := json.Marshal(original)
-		require.NoError(t, err)
-
-		var roundTripped Usage
-		require.NoError(t, json.Unmarshal(data, &roundTripped))
-		assert.Equal(t, original, roundTripped)
-	})
-
-	t.Run("nil thinking tokens round trip through marshal and unmarshal", func(t *testing.T) {
-		// Catches any future refactor that removes `omitempty` and would
-		// silently turn nil into `null` on the wire.
-		original := Usage{
-			PromptTokens:     100,
-			CompletionTokens: 250,
-			TotalTokens:      350,
-			ThinkingTokens:   nil,
-		}
-		data, err := json.Marshal(original)
-		require.NoError(t, err)
-		assert.JSONEq(t,
-			`{"kind":"usage","prompt_tokens":100,"completion_tokens":250,"total_tokens":350}`,
-			string(data),
-		)
-
-		var roundTripped Usage
-		require.NoError(t, json.Unmarshal(data, &roundTripped))
-		assert.Equal(t, original, roundTripped)
-		assert.Nil(t, roundTripped.ThinkingTokens)
-	})
-}
-
-// ptr returns a pointer to v. Test-only helper for building pointer-typed
-// literal values for fields like Usage.ThinkingTokens whose semantic
-// distinguishes nil from a pointer to zero.
-func ptr[T any](v T) *T { return &v }

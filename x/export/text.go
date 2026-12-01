@@ -3,6 +3,8 @@ package export
 import (
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/andrewhowdencom/ore/artifact"
@@ -95,8 +97,7 @@ func writeArtifactText(w io.Writer, art artifact.Artifact) error {
 		_, err = fmt.Fprint(w, a.MarkdownString())
 		return err
 	case artifact.Usage:
-		_, err := fmt.Fprintf(w, "[Usage] prompt=%d completion=%d total=%d",
-			a.PromptTokens, a.CompletionTokens, a.TotalTokens)
+		_, err := fmt.Fprint(w, "[Usage] ", usageSummary(a, " "))
 		return err
 	case artifact.Image:
 		_, err := fmt.Fprintf(w, "[Image: %s]", a.URL)
@@ -105,4 +106,26 @@ func writeArtifactText(w io.Writer, art artifact.Artifact) error {
 		_, err := fmt.Fprintf(w, "[Unknown artifact: %s]", art.Kind())
 		return err
 	}
+}
+func usageSummary(u artifact.Usage, separator string) string {
+	total, known := u.TotalTokens()
+	var totalCount *int
+	if known {
+		totalCount = &total
+	}
+	var fields []string
+	for _, field := range []struct {
+		label string
+		count *int
+	}{
+		{"input", u.InputTokens}, {"output", u.OutputTokens}, {"total", totalCount},
+		{"cache_read", u.CacheReadInputTokens}, {"cache_write", u.CacheWriteInputTokens}, {"reasoning", u.ReasoningOutputTokens},
+	} {
+		value := "?"
+		if field.count != nil {
+			value = strconv.Itoa(*field.count)
+		}
+		fields = append(fields, field.label+"="+value)
+	}
+	return strings.Join(fields, separator)
 }

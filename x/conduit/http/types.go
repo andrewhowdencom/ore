@@ -7,11 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/andrewhowdencom/ore/artifact"
-	"github.com/andrewhowdencom/ore/loop"
 	"github.com/andrewhowdencom/ore/ledger"
+	"github.com/andrewhowdencom/ore/loop"
 	"go.opentelemetry.io/otel/propagation"
 )
 
@@ -28,20 +29,20 @@ import (
 //  2. Inline: {"kind": "text", "content": "hi"}. Legacy artifactJSON
 //     shape that pre-dates the registry.
 type artifactJSON struct {
-	Kind             string          `json:"kind"`
-	Data             json.RawMessage `json:"data,omitempty"`
-	Content          string          `json:"content,omitempty"`
-	ID               string          `json:"id,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	Arguments        string          `json:"arguments,omitempty"`
-	Display          string          `json:"display,omitempty"`
-	ToolCallID       string          `json:"tool_call_id,omitempty"`
-	IsError          bool            `json:"is_error,omitempty"`
-	PromptTokens     int             `json:"prompt_tokens,omitempty"`
-	CompletionTokens int             `json:"completion_tokens,omitempty"`
-	TotalTokens      int             `json:"total_tokens,omitempty"`
-	Index            int             `json:"index,omitempty"`
-	URL              string          `json:"url,omitempty"`
+	Kind       string          `json:"kind"`
+	Data       json.RawMessage `json:"data,omitempty"`
+	Content    string          `json:"content,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Arguments  string          `json:"arguments,omitempty"`
+	Display    string          `json:"display,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	IsError    bool            `json:"is_error,omitempty"`
+	httpUsageFields
+	usageCounts
+	Usage *usageCounts `json:"usage,omitempty"`
+	Index int          `json:"index,omitempty"`
+	URL   string       `json:"url,omitempty"`
 }
 
 // textArtifactJSON is the JSON representation of artifact.Text
@@ -71,11 +72,59 @@ type toolResultArtifactJSON struct {
 	IsError    bool   `json:"is_error,omitempty"`
 }
 
-type usageArtifactJSON struct {
-	Kind            string `json:"kind"`
-	PromptTokens    int    `json:"prompt_tokens,omitempty"`
-	CompletionTokens int   `json:"completion_tokens,omitempty"`
-	TotalTokens     int    `json:"total_tokens,omitempty"`
+// usageCounts has the canonical count fields without a second kind tag.
+type usageCounts artifact.Usage
+
+type httpUsageFields struct {
+	PromptTokens     *int `json:"prompt_tokens,omitempty"`
+	CompletionTokens *int `json:"completion_tokens,omitempty"`
+	TotalTokens      *int `json:"total_tokens,omitempty"`
+	CacheReadTokens  *int `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens *int `json:"cache_write_tokens,omitempty"`
+	ThinkingTokens   *int `json:"thinking_tokens,omitempty"`
+}
+
+// httpUsage replaces a usage artifact at the HTTP encoder only. The
+// additive payload is authoritative; legacy keys are a numeric projection.
+type httpUsage struct{ artifact.Usage }
+
+func (u httpUsage) MarshalJSON() ([]byte, error) {
+	total, _ := u.TotalTokens()
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		httpUsageFields
+		Usage usageCounts `json:"usage"`
+	}{u.Kind(), httpUsageFields{
+		PromptTokens:     legacyCount(u.InputTokens),
+		CompletionTokens: legacyCount(u.OutputTokens),
+		TotalTokens:      &total,
+		CacheReadTokens:  u.CacheReadInputTokens,
+		CacheWriteTokens: u.CacheWriteInputTokens,
+		ThinkingTokens:   u.ReasoningOutputTokens,
+	}, usageCounts(u.Usage)})
+}
+
+func legacyCount(count *int) *int {
+	if count == nil {
+		return new(0)
+	}
+	return count
+}
+
+func (dto artifactJSON) decodeUsage() artifact.Usage {
+	if dto.Usage != nil {
+		return artifact.Usage(*dto.Usage)
+	}
+	if direct := artifact.Usage(dto.usageCounts); direct != (artifact.Usage{}) {
+		return direct
+	}
+	return artifact.Usage{
+		InputTokens:           dto.PromptTokens,
+		OutputTokens:          dto.CompletionTokens,
+		CacheReadInputTokens:  dto.CacheReadTokens,
+		CacheWriteInputTokens: dto.CacheWriteTokens,
+		ReasoningOutputTokens: dto.ThinkingTokens,
+	}
 }
 
 type imageArtifactJSON struct {
@@ -131,9 +180,9 @@ type propertyOperationJSON struct {
 
 // propertiesEventJSON is the JSON representation of a PropertiesEvent.
 type propertiesEventJSON struct {
-	Kind       string                 `json:"kind"`
+	Kind       string                  `json:"kind"`
 	Operations []propertyOperationJSON `json:"operations"`
-	Context    *eventContextJSON      `json:"context,omitempty"`
+	Context    *eventContextJSON       `json:"context,omitempty"`
 }
 
 // lifecycleEventJSON is the JSON representation of a LifecycleEvent.
@@ -179,6 +228,25 @@ func eventContextFromJSON(ctx *eventContextJSON) context.Context {
 // It dispatches to the event's json.Marshaler implementation when
 // available. Returns an error for unsupported event kinds.
 func MarshalOutputEvent(event loop.OutputEvent) ([]byte, error) {
+	switch e := event.(type) {
+	case loop.ArtifactEvent:
+		if usage, ok := e.Artifact.(artifact.Usage); ok {
+			e.Artifact = httpUsage{usage}
+			event = e
+		}
+	case loop.TurnCompleteEvent:
+		cloned := false
+		for i, a := range e.Turn.Artifacts {
+			if usage, ok := a.(artifact.Usage); ok {
+				if !cloned {
+					e.Turn.Artifacts = slices.Clone(e.Turn.Artifacts)
+					cloned = true
+				}
+				e.Turn.Artifacts[i] = httpUsage{usage}
+			}
+		}
+		event = e
+	}
 	if m, ok := event.(json.Marshaler); ok {
 		return m.MarshalJSON()
 	}
@@ -266,11 +334,11 @@ func dispatchWrappedArtifact(dto artifactJSON) (artifact.Artifact, error) {
 		}
 		return artifact.ToolResult{ToolCallID: t.ToolCallID, Content: t.Content, IsError: t.IsError}, nil
 	case "usage":
-		var t usageArtifactJSON
+		var t artifactJSON
 		if err := json.Unmarshal(dto.Data, &t); err != nil {
 			return nil, err
 		}
-		return artifact.Usage{PromptTokens: t.PromptTokens, CompletionTokens: t.CompletionTokens, TotalTokens: t.TotalTokens}, nil
+		return t.decodeUsage(), nil
 	case "image":
 		var t imageArtifactJSON
 		if err := json.Unmarshal(dto.Data, &t); err != nil {
@@ -299,7 +367,7 @@ func dispatchInlineArtifact(dto artifactJSON) (artifact.Artifact, error) {
 	case "tool_result":
 		return artifact.ToolResult{ToolCallID: dto.ToolCallID, Content: dto.Content, IsError: dto.IsError}, nil
 	case "usage":
-		return artifact.Usage{PromptTokens: dto.PromptTokens, CompletionTokens: dto.CompletionTokens, TotalTokens: dto.TotalTokens}, nil
+		return dto.decodeUsage(), nil
 	case "image":
 		return artifact.Image{URL: dto.URL}, nil
 	default:

@@ -7,13 +7,13 @@ import (
 	"time"
 
 	"github.com/andrewhowdencom/ore/artifact"
-	"github.com/andrewhowdencom/ore/loop"
 	"github.com/andrewhowdencom/ore/ledger"
+	"github.com/andrewhowdencom/ore/loop"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // customArtifact is a local type used to exercise the JSON-envelope
@@ -255,7 +255,7 @@ func TestOnEmit_ZeroChars_Skipped(t *testing.T) {
 		Turn: ledger.Turn{
 			Role: ledger.RoleAssistant,
 			Artifacts: []artifact.Artifact{
-				artifact.Usage{PromptTokens: 10},
+				artifact.Usage{InputTokens: new(10)},
 			},
 			Timestamp: time.Now(),
 		},
@@ -495,7 +495,7 @@ func TestOnEmit_MixedArtifactsWithZeroAndNonZero(t *testing.T) {
 		Turn: ledger.Turn{
 			Role: ledger.RoleUser,
 			Artifacts: []artifact.Artifact{
-				artifact.Usage{PromptTokens: 10},
+				artifact.Usage{InputTokens: new(10)},
 				artifact.Text{Content: "hi"},
 			},
 			Timestamp: time.Now(),

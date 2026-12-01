@@ -10,9 +10,9 @@ import (
 	"github.com/andrewhowdencom/ore/agent"
 	"github.com/andrewhowdencom/ore/artifact"
 	"github.com/andrewhowdencom/ore/cognitive"
+	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/models"
 	"github.com/andrewhowdencom/ore/provider"
-	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,7 +140,7 @@ func TestSummarize_IgnoresNonTextArtifacts(t *testing.T) {
 		artifacts: []artifact.Artifact{
 			artifact.Reasoning{Content: "thinking..."},
 			artifact.Text{Content: "Actual summary."},
-			artifact.Usage{TotalTokens: 42},
+			artifact.Usage{InputTokens: new(42)},
 			artifact.ToolCall{Name: "test"},
 		},
 	}
@@ -151,7 +151,7 @@ func TestSummarize_IgnoresNonTextArtifacts(t *testing.T) {
 			Role: ledger.RoleUser,
 			Artifacts: []artifact.Artifact{
 				artifact.Text{Content: "aaaa"},
-				artifact.Usage{TotalTokens: 10000},
+				artifact.Usage{InputTokens: new(10000)},
 				artifact.Reasoning{Content: "thinking..."},
 				artifact.ToolCall{Name: "test"},
 			},
@@ -229,7 +229,7 @@ func TestSummarize_MixedTextAndTextDelta(t *testing.T) {
 func TestSummarize_NoTextArtifacts(t *testing.T) {
 	stub := &stubProvider{
 		artifacts: []artifact.Artifact{
-			artifact.Usage{TotalTokens: 42},
+			artifact.Usage{InputTokens: new(42)},
 			artifact.Reasoning{Content: "thinking..."},
 			artifact.ToolCall{Name: "test"},
 		},
@@ -440,7 +440,7 @@ func TestSummarize_DroppedTokenEstimateFromDroppedArtifacts(t *testing.T) {
 			Role: ledger.RoleUser,
 			Artifacts: []artifact.Artifact{
 				artifact.Text{Content: "1234567890"}, // 10 bytes
-				artifact.Text{Content: "12345"},     // 5 bytes
+				artifact.Text{Content: "12345"},      // 5 bytes
 			},
 		},
 		{

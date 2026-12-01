@@ -6,8 +6,8 @@ import (
 	"context"
 
 	"github.com/andrewhowdencom/ore/artifact"
-	"github.com/andrewhowdencom/ore/models"
 	"github.com/andrewhowdencom/ore/ledger"
+	"github.com/andrewhowdencom/ore/models"
 	"github.com/andrewhowdencom/ore/tool"
 )
 
@@ -96,6 +96,8 @@ type Provider interface {
 	// (TextDelta, ToolCallDelta, etc.) and accumulated by the core loop.
 	// Adapters should not perform their own accumulation except when the
 	// native format genuinely cannot be expressed as an ore artifact type.
+	// In particular, merge incremental usage snapshots and emit at most
+	// one final artifact.Usage, omitting it if no counts are known.
 	//
 	// The spec carries the model identity and inference configuration.
 	// Adapters translate the spec to their provider's wire format. A zero-

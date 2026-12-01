@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -628,11 +629,9 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 	stream := p.client.Messages.NewStreaming(ctx, params)
 	defer func() { _ = stream.Close() }()
 
-	// The SDK's MessageDeltaUsage is cumulative across the stream,
-	// so we buffer the latest message_delta usage and emit a single
-	// Usage artifact at message_stop. Emitting per message_delta
-	// would double-count tokens.
-	var pendingUsage *artifact.Usage
+	// Anthropic distributes cumulative usage across message_start and
+	// message_delta. Assemble one final snapshot, not one report per event.
+	var pendingUsage messageUsage
 	var pendingStopReason artifact.StopReasonKind
 
 	for stream.Next() {
@@ -666,10 +665,10 @@ func (p *Provider) Invoke(ctx context.Context, s ledger.State, spec models.Spec,
 			return wrapForRetry(err)
 		}
 	}
-	if pendingUsage != nil {
-		recordUsage(span, *pendingUsage)
+	if usage := pendingUsage.snapshot(); usage != (artifact.Usage{}) {
+		recordUsage(span, usage)
 		select {
-		case ch <- *pendingUsage:
+		case ch <- usage:
 		case <-ctx.Done():
 			if span != nil {
 				span.RecordError(ctx.Err())
@@ -685,17 +684,23 @@ func recordUsage(span trace.Span, usage artifact.Usage) {
 	if span == nil {
 		return
 	}
-	attrs := []attribute.KeyValue{
-		attribute.Int("gen_ai.usage.input_tokens", usage.PromptTokens),
-		attribute.Int("gen_ai.usage.output_tokens", usage.CompletionTokens),
-		attribute.Int("gen_ai.usage.total_tokens", usage.TotalTokens),
-		attribute.Int("gen_ai.usage.cache_read.input_tokens", usage.CacheReadTokens),
-		attribute.Int("gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteTokens),
+	for _, field := range []struct {
+		key    string
+		tokens *int
+	}{
+		{"gen_ai.usage.input_tokens", usage.InputTokens},
+		{"gen_ai.usage.output_tokens", usage.OutputTokens},
+		{"gen_ai.usage.cache_read.input_tokens", usage.CacheReadInputTokens},
+		{"gen_ai.usage.cache_creation.input_tokens", usage.CacheWriteInputTokens},
+		{"gen_ai.usage.reasoning.output_tokens", usage.ReasoningOutputTokens},
+	} {
+		if field.tokens != nil {
+			span.SetAttributes(attribute.Int(field.key, *field.tokens))
+		}
 	}
-	if usage.ThinkingTokens != nil {
-		attrs = append(attrs, attribute.Int("gen_ai.usage.reasoning.output_tokens", *usage.ThinkingTokens))
+	if total, ok := usage.TotalTokens(); ok {
+		span.SetAttributes(attribute.Int("gen_ai.usage.total_tokens", total))
 	}
-	span.SetAttributes(attrs...)
 }
 
 // dispatchEvent routes a single SSE event from the SDK to the right
@@ -703,24 +708,17 @@ func recordUsage(span trace.Span, usage artifact.Usage) {
 // typed event union; unknown variants are silently skipped so a future
 // SDK addition does not break older providers.
 //
-// pendingUsage and pendingStopReason are out-parameters for the
-// per-stream envelopes: the message_delta event carries both the
-// cumulative usage block and the upstream stop_reason, and both are
-// emitted on the channel once the stream closes (after message_stop).
-// Carrying them through the dispatch loop avoids re-reading the SSE
-// payload twice and keeps the SDK's cumulative-usage contract in one
-// place.
+// Usage updates and the stop reason are buffered until the stream ends.
 func (p *Provider) dispatchEvent(
 	ctx context.Context,
 	event anthropic.MessageStreamEventUnion,
 	ch chan<- artifact.Artifact,
-	pendingUsage **artifact.Usage,
+	pendingUsage *messageUsage,
 	pendingStopReason *artifact.StopReasonKind,
 ) error {
 	switch ev := event.AsAny().(type) {
 	case anthropic.MessageStartEvent:
-		// Envelope; the message body is built incrementally from
-		// the content_block_* events that follow.
+		pendingUsage.merge(ev.Message.Usage.RawJSON())
 		return nil
 	case anthropic.ContentBlockStartEvent:
 		return p.dispatchBlockStart(ctx, ev, ch)
@@ -731,7 +729,7 @@ func (p *Provider) dispatchEvent(
 		// accumulated deltas when a non-delta artifact arrives.
 		return nil
 	case anthropic.MessageDeltaEvent:
-		bufferUsage(ev.Usage, pendingUsage)
+		pendingUsage.merge(ev.Usage.RawJSON())
 		bufferStopReason(ev.Delta.StopReason, pendingStopReason)
 		return nil
 	case anthropic.MessageStopEvent:
@@ -829,41 +827,58 @@ func (p *Provider) dispatchBlockDelta(
 	}
 }
 
-// bufferUsage replaces the pending Usage pointer with one built from
-// the SDK's cumulative message_delta usage. The caller emits the
-// buffered Usage once, at message_stop, to avoid the double-count
-// trap (the SDK reports cumulative token counts, not per-delta
-// deltas, so emitting on every message_delta would multiply-count).
-//
-// ThinkingTokens is set to nil when the upstream provider omits
-// `output_tokens_details` from the usage object entirely (e.g.,
-// proxies that don't forward the field); otherwise it is set to a
-// pointer to the reported count. encoding/json drops the nil case
-// from the JSON payload via the `omitempty` tag on artifact.Usage.
-// Detection uses the SDK's respjson.Field.Valid() metadata, which
-// is the same mechanism the SDK uses internally to enforce
-// `api:"required"`. This requires anthropic-sdk-go v1.50.0 or
-// later; the package go.mod pins v1.50.0+.
-func bufferUsage(usage anthropic.MessageDeltaUsage, pending **artifact.Usage) {
-	*pending = &artifact.Usage{
-		PromptTokens:     int(usage.InputTokens),
-		CompletionTokens: int(usage.OutputTokens),
-		TotalTokens:      int(usage.InputTokens + usage.OutputTokens),
-		CacheReadTokens:  int(usage.CacheReadInputTokens),
-		CacheWriteTokens: int(usage.CacheCreationInputTokens),
-		ThinkingTokens:   thinkingTokensPtr(usage),
+type messageUsage struct {
+	uncachedInput *int
+	usage         artifact.Usage
+}
+
+func (u *messageUsage) merge(raw string) {
+	if raw == "" {
+		return
+	}
+	var update struct {
+		Input         json.RawMessage `json:"input_tokens"`
+		Output        json.RawMessage `json:"output_tokens"`
+		CacheRead     json.RawMessage `json:"cache_read_input_tokens"`
+		CacheWrite    json.RawMessage `json:"cache_creation_input_tokens"`
+		OutputDetails struct {
+			Thinking json.RawMessage `json:"thinking_tokens"`
+		} `json:"output_tokens_details"`
+	}
+	if err := json.Unmarshal([]byte(raw), &update); err != nil {
+		return
+	}
+	for _, field := range []struct {
+		dest **int
+		raw  json.RawMessage
+	}{
+		{&u.uncachedInput, update.Input},
+		{&u.usage.OutputTokens, update.Output},
+		{&u.usage.CacheReadInputTokens, update.CacheRead},
+		{&u.usage.CacheWriteInputTokens, update.CacheWrite},
+		{&u.usage.ReasoningOutputTokens, update.OutputDetails.Thinking},
+	} {
+		if len(field.raw) == 0 {
+			continue
+		}
+		var count *int
+		if err := json.Unmarshal(field.raw, &count); err == nil && count != nil && *count >= 0 {
+			*field.dest = count
+		}
 	}
 }
 
-// thinkingTokensPtr returns nil when the upstream usage block omits
-// `output_tokens_details`, and a pointer to the count when the field
-// is present (including zero). See bufferUsage for the rationale.
-func thinkingTokensPtr(usage anthropic.MessageDeltaUsage) *int {
-	if !usage.JSON.OutputTokensDetails.Valid() {
-		return nil
+func (u messageUsage) snapshot() artifact.Usage {
+	usage := u.usage
+	var input int
+	for _, count := range []*int{u.uncachedInput, usage.CacheReadInputTokens, usage.CacheWriteInputTokens} {
+		if count == nil || *count > math.MaxInt-input {
+			return usage
+		}
+		input += *count
 	}
-	n := int(usage.OutputTokensDetails.ThinkingTokens)
-	return &n
+	usage.InputTokens = &input
+	return usage
 }
 
 // bufferStopReason translates the upstream stop_reason from a

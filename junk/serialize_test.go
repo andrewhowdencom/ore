@@ -42,7 +42,7 @@ func TestMarshalArtifacts_AllTypes(t *testing.T) {
 		artifact.Text{Content: "hello"},
 		artifact.ToolCall{ID: "call_1", Name: "add", Arguments: `{"a":1,"b":2}`},
 		artifact.ToolResult{ToolCallID: "call_1", Content: "3", IsError: false},
-		artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+		artifact.Usage{InputTokens: new(10), OutputTokens: new(5)},
 		artifact.Image{URL: "http://example.com/img.png"},
 		artifact.Reasoning{Content: "Let me think..."},
 	}
@@ -171,7 +171,7 @@ func TestMarshalTurns_RoundTrip(t *testing.T) {
 			turns: []ledger.Turn{
 				{
 					Role:      ledger.RoleAssistant,
-					Artifacts: []artifact.Artifact{artifact.Usage{PromptTokens: 5, CompletionTokens: 3, TotalTokens: 8}},
+					Artifacts: []artifact.Artifact{artifact.Usage{InputTokens: new(5), OutputTokens: new(3)}},
 				},
 			},
 		},
@@ -283,7 +283,7 @@ func TestUnmarshalArtifacts_ValueTyped(t *testing.T) {
 		artifact.ToolCall{ID: "1", Name: "t"},
 		artifact.ToolResult{ToolCallID: "1", Content: "r"},
 		artifact.Image{URL: "http://x"},
-		artifact.Usage{PromptTokens: 1},
+		artifact.Usage{InputTokens: new(1)},
 	}
 	data, err := marshalArtifacts(inputs)
 	require.NoError(t, err)

@@ -357,7 +357,9 @@ func TestIntegration_RealProvider(t *testing.T) {
 	require.NotEmpty(t, stopReasons)
 	assert.Equal(t, "stop", stopReasons[0])
 	assert.True(t, hasUsage, "second turn must include a usage artifact")
-	assert.EqualValues(t, 5, usage.PromptTokens)
-	assert.EqualValues(t, 5, usage.CompletionTokens)
-	assert.EqualValues(t, 10, usage.TotalTokens)
+	assert.EqualValues(t, new(5), usage.InputTokens)
+	assert.EqualValues(t, new(5), usage.OutputTokens)
+	total, known := usage.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 10, total)
 }

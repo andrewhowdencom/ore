@@ -5,6 +5,7 @@ package artifact
 
 import (
 	"encoding/json"
+	"math"
 	"strconv"
 )
 
@@ -239,67 +240,36 @@ func (t ToolResult) MarshalJSON() ([]byte, error) {
 	})
 }
 
-// Usage represents token consumption metadata from a provider response.
-//
-// CacheReadTokens and CacheWriteTokens are populated by providers that support
-// prompt caching. On OpenAI native, CacheReadTokens is set from
-// usage.prompt_tokens_details.cached_tokens. On Anthropic-style hosts (and
-// Anthropic-via-OpenRouter), CacheReadTokens and CacheWriteTokens are set from
-// usage.cache_read_input_tokens and usage.cache_creation_input_tokens
-// respectively. Providers that do not report cache metadata leave both fields
-// at their zero value; the `omitempty` tags keep them out of the JSON payload
-// in that case so consumers can distinguish "no cache reported" from
-// "explicitly zero".
-//
-// ThinkingTokens is the count of output tokens consumed by the model's
-// extended-thinking / reasoning phase. Anthropic and Anthropic-via-OpenRouter
-// surface this on the streaming message_delta usage block.
-//
-// The field is a pointer to distinguish three states:
-//
-//   - nil — the provider did not report thinking tokens at all (e.g., a
-//     proxy that omits `output_tokens_details` from the usage block).
-//     Callers should treat this as "unknown", not as zero.
-//   - non-nil pointing to 0 — the provider reported zero thinking
-//     tokens (e.g., thinking was enabled but the model did not reason,
-//     or `adaptive` thinking returned nothing). This is a meaningful
-//     count of zero, distinct from "unknown".
-//   - non-nil pointing to N — the provider reported N thinking tokens.
-//
-// The `omitempty` JSON tag drops the field from the payload when the
-// pointer is nil; an explicit zero is encoded as `"thinking_tokens": 0`.
+// Usage is the final token usage snapshot for one provider inference.
+// A nil count is unknown; a non-nil count (including zero) is known.
+// Treat all counts as immutable once the artifact is emitted.
 type Usage struct {
-	PromptTokens     int  `json:"prompt_tokens"`
-	CompletionTokens int  `json:"completion_tokens"`
-	TotalTokens      int  `json:"total_tokens"`
-	CacheReadTokens  int  `json:"cache_read_tokens,omitempty"`
-	CacheWriteTokens int  `json:"cache_write_tokens,omitempty"`
-	ThinkingTokens   *int `json:"thinking_tokens,omitempty"`
+	InputTokens           *int `json:"input_tokens,omitempty"`  // Includes cache reads and writes.
+	OutputTokens          *int `json:"output_tokens,omitempty"` // Includes reasoning.
+	CacheReadInputTokens  *int `json:"cache_read_input_tokens,omitempty"`
+	CacheWriteInputTokens *int `json:"cache_write_input_tokens,omitempty"`
+	ReasoningOutputTokens *int `json:"reasoning_output_tokens,omitempty"`
 }
 
 // Kind returns the artifact kind identifier.
 func (u Usage) Kind() string { return "usage" }
 
-// MarshalJSON serializes Usage to JSON.
-func (u Usage) MarshalJSON() ([]byte, error) {
-	type output struct {
-		Kind             string `json:"kind"`
-		PromptTokens     int    `json:"prompt_tokens"`
-		CompletionTokens int    `json:"completion_tokens"`
-		TotalTokens      int    `json:"total_tokens"`
-		CacheReadTokens  int    `json:"cache_read_tokens,omitempty"`
-		CacheWriteTokens int    `json:"cache_write_tokens,omitempty"`
-		ThinkingTokens   *int   `json:"thinking_tokens,omitempty"`
+// TotalTokens returns the sum of input and output if both counts are known
+// and their sum fits in an int.
+func (u Usage) TotalTokens() (int, bool) {
+	if u.InputTokens == nil || u.OutputTokens == nil || *u.InputTokens < 0 || *u.OutputTokens < 0 || *u.InputTokens > math.MaxInt-*u.OutputTokens {
+		return 0, false
 	}
-	return json.Marshal(output{
-		Kind:             "usage",
-		PromptTokens:     u.PromptTokens,
-		CompletionTokens: u.CompletionTokens,
-		TotalTokens:      u.TotalTokens,
-		CacheReadTokens:  u.CacheReadTokens,
-		CacheWriteTokens: u.CacheWriteTokens,
-		ThinkingTokens:   u.ThinkingTokens,
-	})
+	return *u.InputTokens + *u.OutputTokens, true
+}
+
+// MarshalJSON serializes Usage with its artifact discriminator.
+func (u Usage) MarshalJSON() ([]byte, error) {
+	type fields Usage
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		fields
+	}{u.Kind(), fields(u)})
 }
 
 // StopReasonKind is a canonical, provider-agnostic description of why a

@@ -178,13 +178,13 @@ func TestHTML(t *testing.T) {
 				buf.Append(ledger.RoleAssistant,
 					artifact.Text{Content: "Here is an image."},
 					artifact.Image{URL: "https://example.com/img.png"},
-					artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15},
+					artifact.Usage{InputTokens: new(10), OutputTokens: new(5)},
 				)
 				return Thread{ID: "thread-e", Turns: buf.Turns()}
 			}(),
 			wantSubstr: []string{
 				`<img class="image" src="https://example.com/img.png" alt="Image">`,
-				`Tokens: prompt=10 / completion=5 / total=15`,
+				`Tokens: input=10 / output=5 / total=15`,
 			},
 		},
 		{

@@ -1286,10 +1286,10 @@ func TestProviderInvoke_StreamsThinking(t *testing.T) {
 	assert.Equal(t, artifact.StopReasonStop, sr.Reason)
 	assert.Equal(t, "usage", got[4].Kind())
 	u := got[4].(artifact.Usage)
-	assert.Equal(t, 10, u.PromptTokens)
-	assert.Equal(t, 5, u.CompletionTokens)
-	require.NotNil(t, u.ThinkingTokens, "thinking_tokens was present in the SSE payload")
-	assert.Equal(t, 4, *u.ThinkingTokens)
+	assert.Equal(t, new(10), u.InputTokens)
+	assert.Equal(t, new(5), u.OutputTokens)
+	require.NotNil(t, u.ReasoningOutputTokens, "thinking_tokens was present in the SSE payload")
+	assert.Equal(t, 4, *u.ReasoningOutputTokens)
 }
 
 // TestProviderInvoke_StreamsMixedTextAndThinking asserts that
@@ -1345,8 +1345,8 @@ func TestProviderInvoke_StreamsMixedTextAndThinking(t *testing.T) {
 	assert.Equal(t, artifact.StopReasonStop, got[3].(artifact.StopReason).Reason)
 	assert.Equal(t, "usage", got[4].Kind())
 	u4 := got[4].(artifact.Usage)
-	require.NotNil(t, u4.ThinkingTokens, "thinking_tokens was present in the SSE payload")
-	assert.Equal(t, 1, *u4.ThinkingTokens)
+	require.NotNil(t, u4.ReasoningOutputTokens, "thinking_tokens was present in the SSE payload")
+	assert.Equal(t, 1, *u4.ReasoningOutputTokens)
 }
 
 // TestProviderInvoke_StreamsRedactedThinkingForReplay asserts that a
@@ -1392,11 +1392,33 @@ func TestProviderInvoke_StreamsRedactedThinkingForReplay(t *testing.T) {
 	assert.Equal(t, "usage", got[2].Kind())
 }
 
-// TestProviderInvoke_PreservesUsageThinkingTokens asserts that
-// `usage.output_tokens_details.thinking_tokens` is surfaced in the
-// final `Usage` artifact's `ThinkingTokens` field. The field uses
-// `omitempty` so it is hidden from the JSON payload when the host
-// reports zero.
+func TestProviderInvoke_MergesUsageSnapshots(t *testing.T) {
+	for _, tt := range []struct {
+		name, start string
+		updates     []string
+		want        artifact.Usage
+	}{
+		{"output-only delta retains start counters", `{"input_tokens":50,"output_tokens":1,"cache_read_input_tokens":30,"cache_creation_input_tokens":5}`, []string{`{"output_tokens":4}`}, artifact.Usage{InputTokens: new(85), OutputTokens: new(4), CacheReadInputTokens: new(30), CacheWriteInputTokens: new(5)}},
+		{"zero replaces an earlier measurement", `{"input_tokens":5,"cache_read_input_tokens":2,"cache_creation_input_tokens":7}`, []string{`{"cache_read_input_tokens":0,"output_tokens_details":{"thinking_tokens":0}}`, `{"output_tokens":3,"output_tokens_details":{}}`}, artifact.Usage{InputTokens: new(12), OutputTokens: new(3), CacheReadInputTokens: new(0), CacheWriteInputTokens: new(7), ReasoningOutputTokens: new(0)}},
+		{"partial input stays unknown", `{"input_tokens":40,"cache_creation_input_tokens":3}`, []string{`{"output_tokens":9,"cache_read_input_tokens":null,"output_tokens_details":{}}`}, artifact.Usage{OutputTokens: new(9), CacheWriteInputTokens: new(3)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := sseEvent("message_start", `{"type":"message_start","message":{"id":"msg","type":"message","content":[],"role":"assistant","usage":`+tt.start+`}}`)
+			for _, update := range tt.updates {
+				body += sseEvent("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":`+update+`}`)
+			}
+			body += sseEvent("message_stop", `{"type":"message_stop"}`)
+			transport := &recordingTransport{contentType: "text/event-stream", response: body}
+			p, err := New(WithAPIKey("test-key"), WithHTTPClient(&http.Client{Transport: transport}))
+			require.NoError(t, err)
+			ch := make(chan artifact.Artifact, 10)
+			require.NoError(t, p.Invoke(t.Context(), ledger.NewThread(), models.Spec{Name: "claude"}, ch))
+			require.Equal(t, []artifact.Artifact{artifact.StopReason{Reason: artifact.StopReasonStop}, tt.want}, drainArtifacts(ch))
+		})
+	}
+}
+
+// The reasoning counter is a measured subset of output tokens.
 func TestProviderInvoke_PreservesUsageThinkingTokens(t *testing.T) {
 	t.Parallel()
 
@@ -1429,32 +1451,19 @@ func TestProviderInvoke_PreservesUsageThinkingTokens(t *testing.T) {
 	assert.Equal(t, "stop_reason", got[1].Kind())
 	assert.Equal(t, artifact.StopReasonStop, got[1].(artifact.StopReason).Reason)
 	u := got[2].(artifact.Usage)
-	assert.Equal(t, 42, u.PromptTokens)
-	assert.Equal(t, 24, u.CompletionTokens)
-	assert.Equal(t, 66, u.TotalTokens)
-	require.NotNil(t, u.ThinkingTokens, "thinking_tokens was present in the SSE payload")
-	assert.Equal(t, 11, *u.ThinkingTokens)
-	assert.Equal(t, 7, u.CacheReadTokens)
-	assert.Equal(t, 3, u.CacheWriteTokens)
+	assert.Equal(t, new(52), u.InputTokens)
+	assert.Equal(t, new(24), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 76, total)
+	require.NotNil(t, u.ReasoningOutputTokens, "thinking_tokens was present in the SSE payload")
+	assert.Equal(t, 11, *u.ReasoningOutputTokens)
+	assert.Equal(t, new(7), u.CacheReadInputTokens)
+	assert.Equal(t, new(3), u.CacheWriteInputTokens)
 }
 
-// TestProviderInvoke_NilThinkingTokensWhenAbsent asserts that an SSE
-// `message_delta` payload whose `usage` block omits
-// `output_tokens_details` entirely produces a Usage with a nil
-// ThinkingTokens pointer. This is the wire-side half of the contract
-// that drives the TUI's Ψ ? indicator. Proxies fronting the Anthropic
-// API (e.g., the one workshop uses by default) commonly omit
-// `output_tokens_details` even when thinking was enabled and produced
-// visible reasoning content; this test pins the absent-field behaviour.
+// Missing output details leave the reasoning count unknown.
 func TestProviderInvoke_NilThinkingTokensWhenAbsent(t *testing.T) {
-	// Tests that an SSE message_delta payload whose usage block
-	// omits output_tokens_details entirely produces a Usage with a
-	// nil ThinkingTokens pointer. This is the wire-side half of
-	// the contract that drives the TUI's Ψ ? indicator. Proxies
-	// fronting the Anthropic API (e.g., the one workshop uses by
-	// default) commonly omit output_tokens_details even when
-	// thinking was enabled and produced visible reasoning
-	// content; this test pins the absent-field behaviour.
 	t.Parallel()
 
 	// Note the message_delta usage has NO `output_tokens_details` key.
@@ -1485,13 +1494,15 @@ func TestProviderInvoke_NilThinkingTokensWhenAbsent(t *testing.T) {
 	// One text_delta, one stop_reason, one usage.
 	require.Len(t, got, 3)
 	u := got[2].(artifact.Usage)
-	assert.Equal(t, 42, u.PromptTokens)
-	assert.Equal(t, 24, u.CompletionTokens)
-	assert.Equal(t, 66, u.TotalTokens)
-	assert.Nil(t, u.ThinkingTokens,
-		"ThinkingTokens must be nil when the SSE payload omits output_tokens_details; the TUI turns this into Ψ ?")
-	assert.Equal(t, 7, u.CacheReadTokens)
-	assert.Equal(t, 3, u.CacheWriteTokens)
+	assert.Equal(t, new(52), u.InputTokens)
+	assert.Equal(t, new(24), u.OutputTokens)
+	total, known := u.TotalTokens()
+	assert.True(t, known)
+	assert.Equal(t, 76, total)
+	assert.Nil(t, u.ReasoningOutputTokens,
+		"reasoning usage is unknown without the count")
+	assert.Equal(t, new(7), u.CacheReadInputTokens)
+	assert.Equal(t, new(3), u.CacheWriteInputTokens)
 }
 
 // TestProviderInvoke_ToolUseStreaming asserts that a `tool_use` block
@@ -2111,7 +2122,7 @@ func TestRecordUsage(t *testing.T) {
 			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
 			t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 			_, span := tp.Tracer("test").Start(t.Context(), "provider.invoke")
-			recordUsage(span, artifact.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120, CacheReadTokens: 80, CacheWriteTokens: 10, ThinkingTokens: tt.thinking})
+			recordUsage(span, artifact.Usage{InputTokens: new(100), OutputTokens: new(20), CacheReadInputTokens: new(80), CacheWriteInputTokens: new(10), ReasoningOutputTokens: tt.thinking})
 			span.End()
 
 			attrs := make(map[attribute.Key]attribute.Value)

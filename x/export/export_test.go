@@ -25,7 +25,7 @@ func fixtureThread() Thread {
 	buf.Append(ledger.RoleAssistant,
 		artifact.Reasoning{Content: "The user is asking for the capital of France."},
 		artifact.Text{Content: "The capital of France is **Paris**."},
-		artifact.Usage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30},
+		artifact.Usage{InputTokens: new(20), OutputTokens: new(10)},
 	)
 
 	// Tool call and its matching tool result in the SAME turn to
@@ -86,7 +86,7 @@ func TestExportAllFormats(t *testing.T) {
 			"The capital of France is **Paris**.",
 			"[Tool Call: geography]",
 			`{"country":"France"}`,
-			"[Usage] prompt=20 completion=10 total=30",
+			"[Usage] input=20 output=10 total=30",
 			"[Image: https://example.com/map.png]",
 		}
 		for _, want := range wantSubstrs {
@@ -127,7 +127,7 @@ func TestExportAllFormats(t *testing.T) {
 			`<div class="tool-result-id">Result for call-geo-1</div>`,
 			`>Paris<`,
 			// Usage badge.
-			`<span class="usage">Tokens: prompt=20 / completion=10 / total=30</span>`,
+			`<span class="usage">Tokens: input=20 / output=10 / total=30 / cache_read=? / cache_write=? / reasoning=?</span>`,
 			// Image.
 			`<img class="image" src="https://example.com/map.png" alt="Image">`,
 			// Layout widened.

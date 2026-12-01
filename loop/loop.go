@@ -201,12 +201,15 @@ func (e ArtifactEvent) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	var m map[string]interface{}
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(artData, &m); err != nil {
 		return nil, err
 	}
 	if ctx := marshalEventContext(e.Ctx); ctx != nil {
-		m["context"] = ctx
+		m["context"], err = json.Marshal(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(m)
 }

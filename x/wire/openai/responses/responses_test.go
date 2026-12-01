@@ -90,7 +90,7 @@ func TestInvokeSerializesRequestAndTranslatesStream(t *testing.T) {
 	assert.Equal(t, artifact.ToolCallDelta{Index: 1, ID: "call-1", Name: "lookup"}, got[2])
 	assert.Equal(t, artifact.ReasoningSignature{Provider: "openai", SubKind: "encrypted", Data: "opaque"}, got[5])
 	assert.Equal(t, artifact.StopReason{Reason: artifact.StopReasonToolUse}, got[6])
-	assert.Equal(t, artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15, CacheReadTokens: 3, ThinkingTokens: intPtr(2)}, got[7])
+	assert.Equal(t, artifact.Usage{InputTokens: new(10), OutputTokens: new(5), CacheReadInputTokens: new(3), ReasoningOutputTokens: intPtr(2)}, got[7])
 	ended := sr.Ended()
 	require.Len(t, ended, 1)
 	attrs := make(map[attribute.Key]attribute.Value)
@@ -102,8 +102,39 @@ func TestInvokeSerializesRequestAndTranslatesStream(t *testing.T) {
 	assert.Equal(t, int64(5), attrs["gen_ai.usage.output_tokens"].AsInt64())
 	assert.Equal(t, int64(15), attrs["gen_ai.usage.total_tokens"].AsInt64())
 	assert.Equal(t, int64(3), attrs["gen_ai.usage.cache_read.input_tokens"].AsInt64())
-	assert.Equal(t, int64(0), attrs["gen_ai.usage.cache_creation.input_tokens"].AsInt64())
+	assert.NotContains(t, attrs, attribute.Key("gen_ai.usage.cache_creation.input_tokens"))
 	assert.Equal(t, int64(2), attrs["gen_ai.usage.reasoning.output_tokens"].AsInt64())
+}
+
+func TestResponseUsagePresence(t *testing.T) {
+	for _, tt := range []struct {
+		name, raw string
+		want      *artifact.Usage
+	}{
+		{"missing", `null`, nil},
+		{"empty details", `{"input_tokens":10,"input_tokens_details":{},"output_tokens_details":{}}`, &artifact.Usage{InputTokens: new(10)}},
+		{"zero", `{"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}`, &artifact.Usage{CacheReadInputTokens: new(0), CacheWriteInputTokens: new(0), ReasoningOutputTokens: new(0)}},
+		{"positive with null", `{"output_tokens":3,"input_tokens_details":{"cached_tokens":null,"cache_write_tokens":2}}`, &artifact.Usage{OutputTokens: new(3), CacheWriteInputTokens: new(2)}},
+		{"malformed leaf", `{"output_tokens":3,"input_tokens_details":{"cached_tokens":"invalid","cache_write_tokens":2}}`, &artifact.Usage{OutputTokens: new(3), CacheWriteInputTokens: new(2)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ch := make(chan artifact.Artifact, 4)
+			fixture := `data: {"type":"response.completed","response":{"usage":` + tt.raw + `}}` + "\n\n"
+			require.NoError(t, consumeSSE(t.Context(), strings.NewReader(fixture), ch, nil))
+			close(ch)
+			var got []artifact.Usage
+			for a := range ch {
+				if u, ok := a.(artifact.Usage); ok {
+					got = append(got, u)
+				}
+			}
+			if tt.want == nil {
+				require.Empty(t, got)
+				return
+			}
+			require.Equal(t, []artifact.Usage{*tt.want}, got)
+		})
+	}
 }
 
 func TestInvokeHTTPErrorSupportsRetryClassifier(t *testing.T) {
@@ -136,7 +167,7 @@ func TestConsumeSSEAcceptsTopLevelResponseDone(t *testing.T) {
 	err := consumeSSE(context.Background(), strings.NewReader("data: {\"type\":\"response.done\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"total_tokens\":3}}\n\n"), ch, nil)
 	require.NoError(t, err)
 	assert.Equal(t, artifact.StopReason{Reason: artifact.StopReasonStop}, <-ch)
-	assert.Equal(t, artifact.Usage{PromptTokens: 1, CompletionTokens: 2, TotalTokens: 3}, <-ch)
+	assert.Equal(t, artifact.Usage{InputTokens: new(1), OutputTokens: new(2)}, <-ch)
 }
 
 func TestConsumeSSEPreservesFunctionCallIDAcrossArgumentDeltas(t *testing.T) {

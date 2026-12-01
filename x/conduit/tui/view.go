@@ -204,8 +204,7 @@ func compactNumber(s string) string {
 // "key: value · key: value" format with ANSI styling.
 //
 // Token-usage keys are grouped into one compact segment. Cache reads (↻)
-// and writes (⊕) are shown as the provider reports them; their relationship
-// to sent tokens varies by provider.
+// and writes (⊕) are shown as a breakdown of the inclusive input count.
 //
 // It returns the rendered string and the number of display lines it
 // occupies at the given width. Returns 0 lines when all values are empty.

@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
@@ -132,8 +133,11 @@ func run() error {
 		case artifact.ToolCall:
 			fmt.Printf("--- tool_call: %s ---\n%s\n", a.Name, a.Arguments)
 		case artifact.Usage:
-			fmt.Printf("--- usage: %d prompt / %d completion / %d total ---\n",
-				a.PromptTokens, a.CompletionTokens, a.TotalTokens)
+			data, err := json.Marshal(a)
+			if err != nil {
+				return fmt.Errorf("format usage: %w", err)
+			}
+			fmt.Println(string(data))
 		default:
 			fmt.Printf("--- %s ---\n[unsupported artifact type]\n", art.Kind())
 		}

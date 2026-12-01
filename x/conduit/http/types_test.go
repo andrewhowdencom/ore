@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/andrewhowdencom/ore/artifact"
-	"github.com/andrewhowdencom/ore/loop"
 	"github.com/andrewhowdencom/ore/ledger"
+	"github.com/andrewhowdencom/ore/loop"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -58,7 +58,12 @@ func TestUnmarshalArtifact(t *testing.T) {
 		{
 			name:  "usage",
 			input: `{"kind":"usage","prompt_tokens":10,"completion_tokens":20,"total_tokens":30}`,
-			want:  artifact.Usage{PromptTokens: 10, CompletionTokens: 20, TotalTokens: 30},
+			want:  artifact.Usage{InputTokens: new(10), OutputTokens: new(20)},
+		},
+		{
+			name:  "canonical usage overrides legacy placeholders",
+			input: `{"kind":"usage","prompt_tokens":12,"completion_tokens":0,"total_tokens":12,"usage":{}}`,
+			want:  artifact.Usage{},
 		},
 		{
 			name:  "image",
@@ -94,7 +99,7 @@ func TestRoundTrip_Artifact(t *testing.T) {
 		artifact.ToolCall{ID: "tc-1", Name: "add", Arguments: `{"a":1,"b":2}`},
 		artifact.ToolCallDelta{ID: "tc-1", Name: "add", Arguments: `{"a":1`},
 		artifact.ToolResult{ToolCallID: "tc-1", Content: `3`, IsError: false},
-		artifact.Usage{PromptTokens: 5, CompletionTokens: 10, TotalTokens: 15},
+		artifact.Usage{InputTokens: new(5), OutputTokens: new(10)},
 		artifact.Image{URL: "https://example.com/cat.png"},
 	}
 
@@ -356,7 +361,7 @@ func TestMarshalOutputEvent_UnsupportedKind(t *testing.T) {
 
 type bogusOutputEvent struct{}
 
-func (b *bogusOutputEvent) Kind() string              { return "bogus" }
+func (b *bogusOutputEvent) Kind() string             { return "bogus" }
 func (b *bogusOutputEvent) Context() context.Context { return context.Background() }
 
 func TestMarshalOutputEvent_OmitEmptyContext(t *testing.T) {
@@ -377,7 +382,7 @@ type customMarshalerEvent struct {
 	Ctx   context.Context
 }
 
-func (c *customMarshalerEvent) Kind() string              { return "custom_marshaler" }
+func (c *customMarshalerEvent) Kind() string             { return "custom_marshaler" }
 func (c *customMarshalerEvent) Context() context.Context { return c.Ctx }
 func (c *customMarshalerEvent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]interface{}{
@@ -391,6 +396,25 @@ func TestMarshalOutputEvent_CustomMarshaler(t *testing.T) {
 	data, err := MarshalOutputEvent(event)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"kind":"custom_marshaler","value":"hello"}`, string(data))
+}
+
+func TestUsageHTTPProjection(t *testing.T) {
+	u := artifact.Usage{OutputTokens: new(5), CacheReadInputTokens: new(0), ReasoningOutputTokens: new(2)}
+	event := loop.ArtifactEvent{Artifact: u}
+	data, err := MarshalOutputEvent(event)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"kind":"usage","prompt_tokens":0,"completion_tokens":5,"total_tokens":0,"cache_read_tokens":0,"thinking_tokens":2,"usage":{"output_tokens":5,"cache_read_input_tokens":0,"reasoning_output_tokens":2}}`, string(data))
+	decoded, err := UnmarshalOutputEvent(data)
+	require.NoError(t, err)
+	assert.Equal(t, event, decoded)
+
+	turn := loop.TurnCompleteEvent{Turn: ledger.Turn{ID: "a", Role: ledger.RoleAssistant, Artifacts: []artifact.Artifact{u}}}
+	data, err = MarshalOutputEvent(turn)
+	require.NoError(t, err)
+	decoded, err = UnmarshalOutputEvent(data)
+	require.NoError(t, err)
+	assert.Equal(t, turn, decoded)
+	assert.Equal(t, u, turn.Turn.Artifacts[0], "encoding must not change the in-memory turn")
 }
 
 func TestArtifactJSON_ToolCallDelta_IndexRoundTrip(t *testing.T) {
@@ -410,9 +434,9 @@ func TestArtifactJSON_ToolCallDelta_IndexRoundTrip(t *testing.T) {
 
 func TestRoundTrip_PropertiesEvent(t *testing.T) {
 	tests := []struct {
-		name   string
-		event  loop.PropertiesEvent
-		want   string
+		name  string
+		event loop.PropertiesEvent
+		want  string
 	}{
 		{
 			name:  "empty_map",
@@ -572,7 +596,7 @@ func TestValidateEventSchemas(t *testing.T) {
 		},
 		{
 			name:       "usage",
-			event:      loop.ArtifactEvent{Artifact: artifact.Usage{PromptTokens: 5, CompletionTokens: 10, TotalTokens: 15}},
+			event:      loop.ArtifactEvent{Artifact: artifact.Usage{InputTokens: new(5), OutputTokens: new(10)}},
 			schemaName: "UsageEvent",
 		},
 		{

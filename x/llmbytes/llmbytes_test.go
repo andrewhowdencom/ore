@@ -78,7 +78,7 @@ func TestOf_Image(t *testing.T) {
 }
 
 func TestOf_Usage(t *testing.T) {
-	if got := llmbytes.Of(artifact.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}); got != 0 {
+	if got := llmbytes.Of(artifact.Usage{InputTokens: new(10), OutputTokens: new(5)}); got != 0 {
 		t.Errorf("Of(Usage): got %d, want 0", got)
 	}
 }
