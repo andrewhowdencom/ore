@@ -31,6 +31,7 @@ func TestInvokeSerializesRequestAndTranslatesStream(t *testing.T) {
 	var captured map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "Bearer test", r.Header.Get("Authorization"))
+		assert.Empty(t, r.Header.Values("session-id"))
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&captured))
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, strings.Join([]string{

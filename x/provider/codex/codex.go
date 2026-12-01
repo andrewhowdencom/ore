@@ -104,6 +104,7 @@ func New(opts ...Option) (*Provider, error) {
 		responses.WithTracer(cfg.tracer),
 		responses.WithAttemptObserver("codex", cfg.attemptObserver),
 		responses.WithRequestEditor(auth.editRequest),
+		responses.WithSessionIDHeader("session-id"),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("codex: construct Responses wire: %w", err)
@@ -135,7 +136,7 @@ func (p *Provider) Invoke(ctx context.Context, state ledger.State, spec models.S
 // WithTools configures tools for one invocation.
 func WithTools(tools []tool.Tool) provider.InvokeOption { return responses.WithTools(tools) }
 
-// WithSessionID sets the Responses prompt cache key for one invocation.
+// WithSessionID sets the prompt_cache_key body field and session-id header for one invocation.
 func WithSessionID(id string) provider.InvokeOption { return responses.WithSessionID(id) }
 
 var _ provider.Provider = (*Provider)(nil)
