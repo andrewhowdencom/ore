@@ -131,20 +131,4 @@ conversation view from the new turn slice. This must be done after
 tuiConduit.(*tui.TUI).ReloadHistory(sess.Turns(), boundaryInfo)
 ```
 
-## API Migration Notes
-
-The TUI previously took a `*junk.Manager` as its constructor argument and
-managed session lifecycle (create / attach) internally. The current
-session-based API moves that responsibility to the application:
-
-- **Before:** `tui.New(mgr, tui.WithThreadID("abc"))` — the TUI attached
-  to thread `abc` on `Start`.
-- **After:** the application constructs the session (via
-  `engine.Engine`'s session registry) and passes it to `tui.New(sess)`.
-
-This matches the framework-wide dumb-pipe convention: conduits do not own
-session lifecycle or manage the turn loop. The stdio conduit now follows the
-same session-based pattern. Slack and Telegram still use the legacy
-`*junk.Manager` pattern; HTTP uses an application-supplied `Backend` interface.
-
 For full API documentation, run `go doc ./x/conduit/tui`.

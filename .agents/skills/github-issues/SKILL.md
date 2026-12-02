@@ -52,7 +52,7 @@ Examples:
 
 Do not add labels for:
 
-- Core packages (`artifact/`, `state/`, `provider/`, `loop/`, `junk/`)
+- Core packages (`artifact/`, `ledger/`, `provider/`, `loop/`, `session/`, `engine/`)
 - General tooling (Taskfile, Go version bumps, linting)
 - Documentation-only updates (unless they are a plan)
 

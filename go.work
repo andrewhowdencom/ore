@@ -10,9 +10,7 @@ use (
 	./x/compaction
 	./x/conduit
 	./x/conduit/http
-	./x/conduit/slack
 	./x/conduit/stdio
-	./x/conduit/telegram
 	./x/conduit/tui
 	./x/export
 	./x/llmbytes

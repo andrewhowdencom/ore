@@ -74,7 +74,6 @@
 //     emit session events to signal cancellation; the cancel path is
 //     out-of-band via context propagation.
 //
-//
 //  4. Exported Descriptor — var Descriptor = conduit.Descriptor{...}
 //
 //     Each package exports a package-level Descriptor variable that lists the
@@ -100,23 +99,9 @@
 //     On ctx.Done(), the conduit MUST release resources (close channels,
 //     shutdown servers, close subscriptions) and return promptly.
 //
-// # Legacy Pattern (junk.Manager-Based)
-//
-// The following conduit packages still follow the legacy *junk.Manager
-// pattern that pre-dated this contract:
-//
-//   - x/conduit/slack
-//   - x/conduit/telegram
-//
-// x/conduit/tui and x/conduit/stdio use the session-based contract.
-// x/conduit/http follows the same ownership boundary through a narrow Backend
-// interface supplied by the application rather than taking a session directly.
-//
-// The remaining legacy conduits take `*junk.Manager` and manage session
-// lifecycle internally (`mgr.Create`, `mgr.Attach(threadID)`). They submit
-// user events through `stream.Submit` and cancel in-flight turns via
-// `stream.Cancel`. Migrating each of these to the session-based contract
-// is tracked separately. Do NOT use the legacy pattern for new conduits.
+// x/conduit/stdio also uses the session-based contract. x/conduit/http
+// follows the same ownership boundary through a narrow Backend interface
+// supplied by the application rather than taking a session directly.
 //
 // This package lives under x/ because the conduit abstraction and capability
 // vocabulary are still evolving as new frontend types are explored.

@@ -1,12 +1,12 @@
 // Package systemprompt provides a loop.Transform that injects a system
 // prompt into the inference context without mutating the persistent
-// conversation buffer.
+// conversation ledger.
 //
 // The transform prepends a single ledger.RoleSystem turn containing an
 // artifact.Text artifact whose content is evaluated lazily on each
 // Transform call. This enables dynamic system prompts that can change
-// between turns — for example, by reading from stream metadata that a
-// tool call has updated mid-junk.
+// between turns — for example, by reading session metadata that a
+// tool call updated during the conversation.
 //
 // Multiple content functions can be composed via WithContentFunc or
 // WithContentFuncs. Fragments are evaluated in registration order,
@@ -42,11 +42,11 @@
 //	}
 //	step := loop.New(loop.WithTransforms(transform))
 //
-// Dynamic system prompt that reads from stream metadata:
+// Dynamic system prompt that reads from session metadata:
 //
-//	// Assuming `stream` is a *junk.Stream captured in the stepFactory closure.
+//	// sess is the application-owned *session.Session.
 //	sp, err := systemprompt.New(systemprompt.WithContentFunc(func() string {
-//		if p, ok := stream.GetMetadata("persona"); ok {
+//		if p, ok := sess.GetMetadata("persona"); ok {
 //			return "You are a " + p + "."
 //		}
 //		return "You are a helpful assistant."
@@ -54,10 +54,10 @@
 //	if err != nil {
 //		panic(err)
 //	}
-//	return []loop.Option{loop.WithTransforms(sp)}, nil
+//	step := loop.New(loop.WithTransforms(sp))
 //
 // Content functions are re-evaluated on every Transform call, so
-// applications can close over mutable state (e.g., stream.Metadata) to
+// applications can close over mutable state (e.g., session metadata) to
 // switch personas or roles dynamically.
 //
 // # Hot-Swappable Content Sources

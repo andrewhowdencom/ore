@@ -14,7 +14,7 @@
 //
 // The package depends only on artifact, ledger, and x/llmbytes: it
 // takes plain values from any thread-like container and never
-// imports session, junk, or any storage abstraction. Multi-store
+// depends on session management or storage. Multi-store
 // aggregation is the caller's responsibility — pass a load function
 // to AnalyzeStore and let it enumerate threads however it likes.
 //

@@ -4,7 +4,7 @@
 //
 // # Why engine exists
 //
-// Multiple conduits (TUI, HTTP, Slack, …) may target the same session.
+// Multiple conduits (TUI, HTTP, stdio, …) may target the same session.
 // Without a shared execution boundary, each conduit would have to
 // serialize its own events, and two conduits could submit events
 // concurrently against the same session, racing on the underlying

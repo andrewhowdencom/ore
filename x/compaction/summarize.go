@@ -9,21 +9,15 @@ import (
 
 	"github.com/andrewhowdencom/ore/agent"
 	"github.com/andrewhowdencom/ore/artifact"
+	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/loop"
 	"github.com/andrewhowdencom/ore/models"
-	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/x/llmbytes"
 )
 
-// MetaKeyBoundaryIndex is the ledger.Meta key under which the compaction
-// boundary's turn index is stored. The Transform reads this key on every
-// LLM call to project the buffer; the value is the string form of an
-// int. This is the hot-path key — reads happen on every turn.
-//
-// The chosen namespace `ore.compaction.boundary.*` reserves the
-// `ore.compaction.*` prefix for future compaction-related facts (e.g.
-// strategy-specific metadata) without colliding with other session-level
-// metadata that lives in junk.Thread.Metadata.
+// MetaKeyBoundaryIndex is the metadata key for a compaction boundary's
+// turn index. The active-path projection uses ledger.ControlStop on the
+// summary turn, not this key.
 const MetaKeyBoundaryIndex = "ore.compaction.boundary.index"
 
 // MetaKeyBoundaryInfo is the ledger.Meta key under which the BoundaryInfo
@@ -65,9 +59,7 @@ func encodeBoundaryInfo(info BoundaryInfo) (string, error) {
 }
 
 // EncodeBoundaryInfo is the public form of [encodeBoundaryInfo],
-// exposed for callers outside the package (notably
-// junk.Stream.MarkBoundary) that need to write a BoundaryInfo
-// into ledger.Meta.
+// for callers storing a BoundaryInfo in conversation metadata.
 func EncodeBoundaryInfo(info BoundaryInfo) (string, error) {
 	return encodeBoundaryInfo(info)
 }
@@ -122,7 +114,7 @@ const StrategyNameSummarize = "summarize"
 // turns. The produced turn carries only an artifact.Text (the
 // LLM-facing summary). The companion BoundaryInfo — the structured
 // provenance of the compaction — is returned alongside so the caller
-// can write it to ledger.Meta via stream.MarkBoundary (or equivalent).
+// can store it in conversation metadata under [MetaKeyBoundaryInfo].
 //
 // The agent is expected to be configured with a cognitive.SingleShot
 // pattern (constructed by the caller). The caller owns the agent's

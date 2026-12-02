@@ -14,11 +14,8 @@
 // never wrong about the *minimum* the LLM sees.
 //
 // The framework guarantees that artifacts reaching this function are
-// value-typed: junk/serialize.go's unmarshalArtifacts dereferences
-// the factory pointer before storing into the returned slice, so the
-// round-trip path and the in-memory path produce the same concrete
-// type at the slice boundary. Pointer-typed artifacts are therefore
-// not expected here.
+// value-typed: ledger deserialization unwraps core artifact pointers
+// after decoding to match the in-memory representation.
 package llmbytes
 
 import (

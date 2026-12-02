@@ -1,11 +1,8 @@
 // Package export renders Thread conversation histories into
 // human-reviewable formats: plain text, self-contained HTML, and JSON.
 //
-// The package depends only on artifact and ledger. It does not
-// import any thread-container type (junk.Thread, session.Session,
-// or *ledger.Thread). Callers construct a [Thread] value — a small
-// value type carrying just the data the exporters need — from
-// whatever container they happen to hold.
+// The package depends only on artifact and ledger. Callers construct a
+// [Thread] value containing just the data the exporters need.
 //
 // All three top-level functions accept an io.Writer and a [Thread],
 // iterate over the thread's turns, and emit every artifact in the
@@ -36,9 +33,8 @@ package export
 import "github.com/andrewhowdencom/ore/ledger"
 
 // Thread is the minimum data the exporters need from any
-// thread-like container. Callers construct one from a *junk.Thread,
-// *session.Session, *ledger.Thread, or any in-memory representation
-// — the package is intentionally agnostic to the source.
+// thread-like container. Callers can construct one from a session,
+// a ledger thread, or any other representation.
 //
 // The value type (rather than an interface) is chosen because a
 // leaf utility package benefits from cheap value semantics and
@@ -49,7 +45,7 @@ type Thread struct {
 	// ("Thread: <id>") and the HTML <title>.
 	ID string
 	// Metadata is arbitrary per-conversation key-value state (for
-	// example, "slack_thread_id", "persona"). Surfaced in the
+	// example, "title", "persona"). Surfaced in the
 	// text/HTML outputs and the JSON wire format's "metadata"
 	// field.
 	Metadata map[string]string

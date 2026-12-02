@@ -5,19 +5,17 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/andrewhowdencom/ore/junk"
 	"github.com/andrewhowdencom/ore/x/conduit"
 )
 
-// Host orchestrates multiple conduits with a shared session manager.
+// Host runs conduits concurrently under a shared cancellation context.
 type Host struct {
-	mgr      *junk.Manager
 	conduits []conduit.Conduit
 }
 
-// New creates a Host with the given session manager.
-func New(mgr *junk.Manager) *Host {
-	return &Host{mgr: mgr}
+// New creates a Host with no registered conduits.
+func New() *Host {
+	return &Host{}
 }
 
 // Add registers a conduit to be started by Run. Nil conduits are ignored.

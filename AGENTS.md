@@ -87,9 +87,8 @@ which causes `Emit` to automatically append `TurnCompleteEvent` to the
 bound state before running `OnEmit` callbacks.
 
 Conduits that maintain local cached views (e.g. the TUI conduit) must
-expose a reload hook (e.g. `ReloadHistory([]state.Turn)`) so application
-code can refresh the view after external state mutations such as compaction
-via `stream.LoadTurns`.
+expose a reload hook (e.g. `ReloadHistory`) so application code can
+refresh the view after external state mutations such as compaction.
 
 - `OnEmit` callbacks receive every `OutputEvent` and are invoked in
   registration order before the event reaches subscribers.
@@ -222,8 +221,8 @@ opt-in** via functional options. Every instrumented component accepts a
 configured the instrumentation is a no-op.
 
 **Span hierarchy:**
-- Conduit server spans (e.g. `http.send_message`, `tui.turn`, `slack.turn`,
-  `telegram.turn`, `stdio.turn`) — `SpanKindServer`
+- Conduit server spans (e.g. `http.send_message`, `tui.turn`, `stdio.turn`) —
+  `SpanKindServer`
 - `agent.Agent.Run()` — `agent.run` — `SpanKindInternal` (attributes:
   `agent.name`, `agent.pattern`)
 - `cognitive.ReAct.Run()` — `react.run` — `SpanKindInternal`
@@ -261,7 +260,7 @@ Context propagation:
 
 - **Examples** (`examples/`) are reference implementations demonstrating how to compose the framework. They may be minimal, hardcoded, or environment-variable-driven.
 - **Commands** (`cmd/`) are maintained, first-class applications with longer lifespans and stronger operational requirements.
-- **Agent** (`agent/`) is a reusable multi-conduit orchestration container that wires multiple conduits to a shared `junk.Manager`. It sits between core framework and application as a composable runtime scaffold.
+- **Agent** (`agent/`) bundles dependencies and a cognitive pattern for inference. **Engine** (`engine/`) serializes event processing per session. **Harness** (`harness/`) runs application-configured conduits together without owning their sessions.
 
 Do not conflate the two. If a binary is a validation tool or tutorial, it belongs in `examples/`. If it is a product or service, it belongs in `cmd/`.
 
