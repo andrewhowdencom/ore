@@ -8,10 +8,7 @@ import (
 	"github.com/andrewhowdencom/ore/ledger"
 )
 
-// wireThread is the on-disk wire format for a [Thread]. The shape is
-// intentionally compatible with the previous junk.Thread.MarshalJSON
-// output so external tooling that consumes the JSON export keeps
-// working unchanged:
+// wireThread is the stable JSON export format for a [Thread]:
 //
 //	{
 //	  "id": "...",
@@ -23,9 +20,7 @@ import (
 // created_at/updated_at are intentionally absent — conversations
 // are temporal via their turn history.
 //
-// ledger.Turn is used directly because its JSON tags already match
-// the fields above (Role, Timestamp, Artifacts, etc.), so json.Marshal
-// produces the same per-turn shape junk.Thread's wire format did.
+// Turns use the JSON representation defined by ledger.Turn.
 type wireThread struct {
 	ID         string            `json:"id"`
 	CurrentTip string            `json:"current_tip,omitempty"`
@@ -45,8 +40,7 @@ func JSON(w io.Writer, t Thread) error {
 	}
 	// CurrentTip is reconstructed from the last turn's ID. An empty
 	// turn list yields an empty tip, which is omitted by the
-	// `omitempty` JSON tag — matching the previous junk.Thread
-	// wire-format behavior.
+	// `omitempty` JSON tag.
 	if n := len(t.Turns); n > 0 {
 		wt.CurrentTip = t.Turns[n-1].ID
 	}

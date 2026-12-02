@@ -1,15 +1,8 @@
-// Package session provides the per-conversation primitives that replace
-// the legacy junk.Thread / junk.Stream / junk.Manager combination. A
-// Session is a per-conversation handle that owns its identity, ledger
-// thread, conduit-mapping metadata, and the long-lived loop.Step used
-// for subscriber fanout. A Runner is the process-wide wire that drives
-// inference against sessions.
-//
-// The primitives intentionally split "data" from "control": Session is
-// pure data; Runner is the active component that handles events, runs
-// interceptors (e.g. slash commands), builds ephemeral agents, and
-// routes output events through sink routers. This separation lets
-// callers compose the parts they need without inheriting a fat Manager.
+// Package session defines per-conversation handles, ingress events, and
+// a registry for active sessions. A Session binds an identity, ledger
+// thread, metadata, and output subscriptions. Applications own session
+// lifecycles; package engine serializes event processing and drives
+// inference against registered sessions.
 package session
 
 import (

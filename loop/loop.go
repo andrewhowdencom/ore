@@ -240,9 +240,8 @@ type PropertyOperation struct {
 }
 
 // PropertiesEvent carries ambient, persistent metadata as an ordered
-// stream of PropertyOperations. It is emitted by any producer holding
-// a *junk.Stream and flows through the per-session FanOut so all
-// conduits receive it simultaneously.
+// stream of PropertyOperations. Any producer with an Emitter can publish
+// it to the session's subscribers.
 //
 // Operations replace the previous Properties map; the order of
 // operations within a single event is preserved when consumers apply

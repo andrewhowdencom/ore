@@ -19,7 +19,7 @@ This skill is triggered **ONLY** when implementing a **NEW** I/O conduit package
 under `x/conduit/<name>/` or modifying an existing conduit implementation.
 
 Do NOT use this skill for:
-- Core package work (`artifact/`, `loop/`, `junk/`, `provider/`, `state/`, `thread/`, `cognitive/`)
+- Core package work (`artifact/`, `loop/`, `session/`, `provider/`, `ledger/`, `engine/`, `cognitive/`)
 - Modifying ore `AGENTS.md` or repository-level documentation
 - Go language or tooling questions (see `go/` skill instead)
 - Ore architectural philosophy or package boundary decisions (see `AGENTS.md`)

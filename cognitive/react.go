@@ -4,11 +4,10 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/andrewhowdencom/ore/ledger"
 	"github.com/andrewhowdencom/ore/loop"
 	"github.com/andrewhowdencom/ore/models"
 	"github.com/andrewhowdencom/ore/provider"
-	"github.com/andrewhowdencom/ore/junk"
-	"github.com/andrewhowdencom/ore/ledger"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -88,21 +87,4 @@ func (r *ReAct) Run(ctx context.Context, st ledger.State) (ledger.State, error) 
 
 		st = result
 	}
-}
-
-// NewTurnProcessor returns a junk.TurnProcessor that runs the given
-// Pattern factory for each turn. The factory receives the session's
-// loop.Step and provider so it can construct stateful Patterns like ReAct.
-func NewTurnProcessor(factory func(loop.TurnExecutor, provider.Provider, trace.Tracer) Pattern, tracer trace.Tracer) junk.TurnProcessor {
-	return func(ctx context.Context, step *loop.Step, st ledger.State, prov provider.Provider, spec models.Spec) (ledger.State, error) {
-		pattern := factory(step, prov, tracer)
-		_ = pattern
-		_ = spec
-		return pattern.Run(ctx, st)
-	}
-}
-
-// ReActFactory returns a Pattern that runs the ReAct cognitive loop.
-func ReActFactory(step loop.TurnExecutor, prov provider.Provider, tracer trace.Tracer) Pattern {
-	return &ReAct{Step: step, Provider: prov, tracer: tracer}
 }

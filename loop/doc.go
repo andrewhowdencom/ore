@@ -82,18 +82,17 @@
 //     etc.) and is emitted for every chunk received from the provider.
 //   - TurnCompleteEvent fires after each individual turn is fully
 //     accumulated, carrying the complete turn for state persistence
-//     and non-streaming delivery (e.g. Slack, Telegram).
+//     and non-streaming delivery.
 //   - LifecycleEvent signals phase transitions: "submitted" (message
 //     accepted, waiting for provider) and "streaming" (first artifact
-//     arrived). Callers (e.g. junk.Stream.Process) may emit "done" to
+//     arrived). Orchestrators such as engine may emit "done" to
 //     signal pipeline completion. Conduits observe this to drive UI
 //     state without inferring lifecycle from data events.
 //   - ErrorEvent fires when an individual turn fails inside the provider
 //     or a registered handler.
-//   - PropertiesEvent carries ambient, persistent metadata as a map of
-//     key-value pairs (e.g. thread_id, token counts, model name). It is
-//     emitted by any component holding a *junk.Stream and delivered to
-//     all subscribers through the per-session FanOut.
+//   - PropertiesEvent carries ordered updates to ambient metadata
+//     (e.g. thread_id, token counts, model name). Any component with an
+//     Emitter can publish it to the session's subscribers.
 //
 // See also: cognitive package — composable middleware patterns (ReAct,
 // WithVerification) that depend on the TurnRunner and TurnSubmitter interfaces.

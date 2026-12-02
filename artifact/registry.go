@@ -36,12 +36,9 @@ var (
 // Register associates a kind identifier with a factory that produces
 // a fresh pointer to a concrete Artifact type (e.g. `&Text{}`).
 //
-// The factory must return a pointer because the unmarshaler in
-// ore/junk calls json.Unmarshal on its result, which requires a
-// non-nil pointer target. Callers that want the round-tripped slice
-// to contain value types (matching the in-memory shape) should
-// return pointers here; the unmarshaler dereferences after Unmarshal
-// completes.
+// The factory must return a non-nil pointer for json.Unmarshal.
+// Ledger deserialization unwraps registered core artifacts to values
+// after decoding, matching their in-memory representation.
 //
 // Register is intended to be called from init() blocks in this
 // package; calling it after init is permitted but unusual and will

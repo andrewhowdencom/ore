@@ -460,7 +460,7 @@ func sseSignaled(ch chan struct{}) bool {
 func TestListThreads_PaginationAndCursor(t *testing.T) {
 
 	backend := newFakeBackend()
-	// Seed a synthetic thread list (no junk dependency).
+	// Seed a synthetic thread list.
 	backend.threads = []ThreadSummary{
 		{ID: "t1", LastAt: time.Date(2024, 1, 1, 0, 0, 3, 0, time.UTC)},
 		{ID: "t2", LastAt: time.Date(2024, 1, 1, 0, 0, 2, 0, time.UTC)},

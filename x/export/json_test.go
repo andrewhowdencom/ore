@@ -83,7 +83,7 @@ func TestJSON_WireFormatShape(t *testing.T) {
 			t.Errorf("missing top-level key %q in output:\n%s", k, got)
 		}
 	}
-	// Banned keys (legacy junk fields that must never appear).
+	// Banned keys (legacy fields that must never appear).
 	bannedKeys := []string{"created_at", "updated_at", "createdAt", "updatedAt"}
 	for _, k := range bannedKeys {
 		if _, ok := decoded[k]; ok {

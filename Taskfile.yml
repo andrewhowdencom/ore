@@ -66,15 +66,9 @@ includes:
   x-conduit-http:
     taskfile: Taskfile.lib.yml
     dir: x/conduit/http
-  x-conduit-slack:
-    taskfile: Taskfile.lib.yml
-    dir: x/conduit/slack
   x-conduit-stdio:
     taskfile: Taskfile.lib.yml
     dir: x/conduit/stdio
-  x-conduit-telegram:
-    taskfile: Taskfile.lib.yml
-    dir: x/conduit/telegram
   x-conduit-tui:
     taskfile: Taskfile.lib.yml
     dir: x/conduit/tui
@@ -198,9 +192,7 @@ tasks:
       - task x-provider-vercel:validate
       - task x-conduit:validate
       - task x-conduit-http:validate
-      - task x-conduit-slack:validate
       - task x-conduit-stdio:validate
-      - task x-conduit-telegram:validate
       - task x-conduit-tui:validate
       - task x-wire-anthropic:validate
       - task x-wire-openai-chatcompletions:validate

@@ -15,9 +15,7 @@ import (
 //
 // These constants are the framework contract. Slash handlers write
 // under these keys; the factory reads them and translates the
-// metadata into a models.Spec. They are duplicated in junk/stream.go
-// for backwards compatibility; that duplication is removed in a
-// follow-up plan.
+// metadata into a models.Spec.
 const (
 	MetadataKeyModelName            = "ore.model.name"
 	MetadataKeyModelThinkingLevel   = "ore.model.thinking_level"

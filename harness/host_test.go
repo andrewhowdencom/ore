@@ -22,19 +22,19 @@ func (m *mockConduit) Start(ctx context.Context) error {
 }
 
 func TestNew(t *testing.T) {
-	h := New(nil)
+	h := New()
 	require.NotNil(t, h)
 }
 
 func TestHost_Add(t *testing.T) {
-	h := New(nil)
+	h := New()
 	m := &mockConduit{startFunc: func(context.Context) error { return nil }}
 	h.Add(m)
 	require.Len(t, h.conduits, 1)
 }
 
 func TestHost_Add_Nil(t *testing.T) {
-	h := New(nil)
+	h := New()
 	h.Add(nil)
 	require.Len(t, h.conduits, 0)
 }
@@ -97,7 +97,7 @@ func TestHost_Run(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := New(nil)
+			h := New()
 			for _, fn := range tt.conduits {
 				h.Add(&mockConduit{startFunc: fn})
 			}
@@ -130,7 +130,7 @@ func TestHost_Run(t *testing.T) {
 }
 
 func TestHost_Run_ConcurrentStartup(t *testing.T) {
-	h := New(nil)
+	h := New()
 	started := make(chan struct{}, 3)
 
 	for i := 0; i < 3; i++ {
